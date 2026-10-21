@@ -20,5 +20,12 @@ jobs:
             cd amoeba-ai
             git fetch origin main
             git reset --hard origin/main
-            # Restart only the containers that have changes, or build new ones if needed
+            docker compose down
             docker compose up -d --build
+            sleep 8
+            mkdir -p website/out
+            docker ps -a > website/out/diag.txt
+            echo "--- BACKEND LOGS ---" >> website/out/diag.txt
+            docker compose logs backend --tail 80 >> website/out/diag.txt
+            echo "--- CADDY LOGS ---" >> website/out/diag.txt
+            docker compose logs caddy --tail 40 >> website/out/diag.txt
