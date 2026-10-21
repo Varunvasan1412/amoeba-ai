@@ -240,7 +240,14 @@ export default function LegacyOnboarding() {
                             <select 
                                 className="border p-2.5 rounded-lg bg-white"
                                 value={dbConfig.db_type}
-                                onChange={e => setDbConfig({...dbConfig, db_type: e.target.value})}
+                                onChange={e => {
+                                  const newType = e.target.value;
+                                  setDbConfig({
+                                    ...dbConfig, 
+                                    db_type: newType,
+                                    port: newType === 'mysql' ? 3306 : newType === 'postgresql' ? 5432 : dbConfig.port
+                                  });
+                                }}
                             >
                                 <option value="postgresql">PostgreSQL</option>
                                 <option value="mysql">MySQL</option>

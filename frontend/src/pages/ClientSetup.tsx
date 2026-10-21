@@ -203,7 +203,14 @@ export default function ClientSetup() {
                                 <select 
                                     className="w-full border border-gray-300 rounded-lg px-3 py-2"
                                     value={dbConfig.db_type}
-                                    onChange={e => setDbConfig({...dbConfig, db_type: e.target.value})}
+                                    onChange={e => {
+                                      const newType = e.target.value;
+                                      setDbConfig({
+                                        ...dbConfig, 
+                                        db_type: newType,
+                                        port: newType === 'mysql' ? 3306 : newType === 'postgresql' ? 5432 : dbConfig.port
+                                      });
+                                    }}
                                 >
                                     <option value="postgresql">PostgreSQL</option>
                                     <option value="mysql">MySQL</option>

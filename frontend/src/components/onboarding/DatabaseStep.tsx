@@ -286,7 +286,14 @@ export const DatabaseStep: React.FC<DatabaseStepProps> = ({ onSuccess }) => {
                   <select 
                     className="w-full border-2 border-gray-100 p-3 rounded-lg disabled:bg-gray-50 disabled:text-gray-500 outline-none focus:border-blue-500 transition"
                     value={dbConfig.db_type}
-                    onChange={(e) => setDbConfig({...dbConfig, db_type: e.target.value})}
+                    onChange={(e) => {
+                      const newType = e.target.value;
+                      setDbConfig({
+                        ...dbConfig,
+                        db_type: newType,
+                        port: newType === 'mysql' ? 3306 : newType === 'postgresql' ? 5432 : dbConfig.port
+                      });
+                    }}
                     disabled={!isEditable}
                   >
                     <option value="postgresql">PostgreSQL</option>
