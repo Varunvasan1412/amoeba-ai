@@ -1,0 +1,85 @@
+"""
+Turn a trace_*.json into a draft entity catalog.
+
+Noise removal works on SQL *statements*, not tables: a statement whose normalised
+text runs on most pages comes from the shared layout (menu, notifications,
+header counters). A table the layout also uses is kept when the page itself
+queries it differently, which matters for core tables like enquiry_header.
+
+  python analyse.py [trace.json]   -> out/catalog_draft.json + out/catalog_draft.md
+"""
+import glob, json, os, re, sys
+from collections import Counter, defaultdict
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+path = sys.argv[1] if len(sys.argv) > 1 else sorted(glob.glob(os.path.join(HERE, "out", "trace_*.json")))[-1]
+d = json.load(open(path, encoding="utf-8"))
+pages = [p for p in d["pages"] if not re.search(r"/\d+$", p["url"])]  # drop per-record links (edit/15 ...)
+
+
+def norm(sql):
+    s = re.sub(r"'(?:[^'\\]|\\.)*'", "?", sql)
+    s = re.sub(r"\b\d+\b", "?", s)
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+sig_pages = Counter()
+for p in pages:
+    for s in {norm(st["sql"]) for st in p["statements"]}:
+        sig_pages[s] += 1
+n = len(pages)
+layout_sigs = {s for s, c in sig_pages.items() if c / n >= 0.3}
+
+catalog, used = [], Counter()
+for p in pages:
+    own = [st for st in p["statements"] if norm(st["sql"]) not in layout_sigs]
+    score, joins, filters = Counter(), set(), set()
+    for st in own:
+        for i, t in enumerate(st["tables"]):
+            score[t] += 1
+        # the first FROM table of a statement is the strongest signal
+        m = re.search(r"\bfrom\s+`?(\w+)`?", st["sql"], re.I)
+        if m:
+            score[m.group(1)] += 2
+        joins.update(st["joins"])
+        filters.update(st["filters"])
+    ranked = [t for t, _ in score.most_common()]
+    for t in ranked:
+        used[t] += 1
+    if p.get("kind") == "form":  # a create form saves into its list page's table, not into its dropdown tables
+        parent = next((c for c in catalog if c["url"] == p.get("parent_url")), None)
+        if parent and parent["primary_table"]:
+            ranked = [parent["primary_table"]] + [t for t in ranked if t != parent["primary_table"]]
+            score[parent["primary_table"]] = max(score[parent["primary_table"]], 3)
+    kind = "report" if p["url"].startswith(("report", "reports")) else ("master" if p["url"].startswith("master") else "transaction")
+    catalog.append({
+        "label": p["label"],
+        "menu_path": (p["menu_group"] + " > " if p["menu_group"] else "") + p["label"],
+        "page_heading": p.get("heading") or "",
+        "url": p["url"],
+        "kind": "form" if p.get("kind") == "form" else kind,
+        "primary_table": ranked[0] if ranked else None,
+        "related_tables": ranked[1:8],
+        "joins": sorted(joins)[:15],
+        "filters": sorted(filters)[:15],
+        "tabs": p.get("tabs") or [],
+        "columns": p.get("columns") or [],
+        "confidence": "high" if ranked and score[ranked[0]] >= 3 else ("medium" if ranked else "none"),
+    })
+
+all_tables = d["all_tables"]
+covered = set(used) & set(all_tables)
+unvisited = sorted(t for t in all_tables if t not in covered)
+
+out_json = os.path.join(HERE, "out", "catalog_draft.json")
+json.dump({"source": os.path.basename(path), "pages": catalog, "unmapped_tables": unvisited,
+           "layout_statement_count": len(layout_sigs)}, open(out_json, "w", encoding="utf-8"), indent=2)
+
+lines = [f"# Draft entity catalog: {len(catalog)} pages, {len(covered)}/{len(all_tables)} tables reached\n",
+         "| Menu path | URL | Primary table | Related | Confidence |", "|---|---|---|---|---|"]
+for c in catalog:
+    lines.append(f"| {c['menu_path']} | `{c['url']}` | `{c['primary_table']}` | {', '.join(c['related_tables'][:4])} | {c['confidence']} |")
+lines += ["", f"## Tables no menu page touched ({len(unvisited)})", ", ".join(unvisited)]
+open(os.path.join(HERE, "out", "catalog_draft.md"), "w", encoding="utf-8").write("\n".join(lines))
+print(f"{len(catalog)} pages | {len(layout_sigs)} layout statements removed | tables reached {len(covered)}/{len(all_tables)}")
+print(out_json)

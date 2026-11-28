@@ -1,0 +1,3 @@
+playwright==1.65.2
+PyMySQL==1.2.4
+sqlglot==30.35.0
