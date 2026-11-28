@@ -1328,7 +1328,17 @@ async def websocket_endpoint(
                                     from app.services.conversation_service import process_conversation
                                     
                                     crud_intent = await resolve_crud_intent(user_text, int(client_id), local_session, history=formatted_history, mode=mode)
-                                    
+
+                                    # Entity catalog decides WHICH record type to create (the user's words -> the real table).
+                                    if crud_intent and crud_intent.get("intent") == "create" and cat_client \
+                                            and await catalog_service.has_catalog(local_session, cat_client):
+                                        from app.services.catalog_crud import resolve_create_target
+                                        target = await resolve_create_target(local_session, cat_client, user_text)
+                                        if target:
+                                            print(f"🧭 [CATALOG] create '{user_text[:60]}' -> {target.primary_table} ({target.name})", flush=True)
+                                            crud_intent.update({"entity": target.primary_table, "label": target.name,
+                                                                "status": "resolved", "module": None})
+
                                     # Handle Tab Disambiguation Intent directly
                                     if crud_intent and crud_intent.get("intent") == "tab_disambiguation":
                                         screen_name = crud_intent.get("screen", "this screen")

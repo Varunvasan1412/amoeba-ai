@@ -159,6 +159,15 @@ Return JSON: {"gives_record_details": true|false, "asks_question_about_data": tr
 - screen_id: a candidate's screen_id, or null if none fits. Screens with kind "form" are add-new forms."""
 
 
+async def client_llm(session: AsyncSession, client_id: int):
+    """The client's configured chat model (plain, no tools bound)."""
+    from app.services.llm_service import get_brain
+    _bound, provider, raw = await get_brain(client_id=client_id, session=session)
+    if raw is None:
+        raise RuntimeError(f"no LLM available for client {client_id} (provider {provider})")
+    return raw
+
+
 async def _sibling(session: AsyncSession, client_id: int, e: CatalogEntity, want_form: bool) -> Optional[CatalogEntity]:
     """The list screen for a form, or the form for a list screen (same primary table)."""
     if not e.primary_table:
@@ -180,8 +189,7 @@ async def resolve_navigation(session: AsyncSession, client_id: int, query: str, 
     if not cands:
         return None
     if llm is None:
-        from app.services.llm_service import get_brain
-        llm = await get_brain(client_id=client_id, session=session)
+        llm = await client_llm(session, client_id)
     from langchain_core.messages import HumanMessage, SystemMessage
     menu = [{"screen_id": e.id, "name": e.name, "menu": e.menu_path, "kind": e.kind,
              "also_called": (e.synonyms or [])[:8], "what": e.description} for e in cands]

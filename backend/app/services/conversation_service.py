@@ -341,6 +341,47 @@ async def handle_create_flow(user_input: str, state: ConversationState, db_sessi
                 parsed_form = None
 
         full_query = user_input if state.current_step == "start" else state.collected_data.get("original_request", "") + ". " + user_input
+
+        # Entity catalog path: values from the user's words, linked names looked up in the client DB.
+        from app.services import catalog_service
+        if not parsed_form and await catalog_service.has_catalog(db_session, state.client_id):
+            from app.services.catalog_crud import prepare_create
+            try:
+                prep = await prepare_create(db_session, state.client_id, state.entity_name, friendly_name, full_query)
+            except Exception as cat_err:
+                print(f"⚠️ [CATALOG CRUD] falling back to legacy extraction: {cat_err}")
+                prep = None
+            if prep is not None:
+                # Assign a new dict: in-place edits of a JSON column are not saved by SQLAlchemy.
+                state.collected_data = {**(state.collected_data or {}), "original_request": full_query}
+                if prep["questions"]:
+                    # Ask back instead of guessing; the next message is appended to the original request.
+                    state.current_step = "collect_fields"
+                    state.collected_data = {**state.collected_data, "extracted_fields": prep["fields"]}
+                    db_session.add(state)
+                    await db_session.commit()
+                    got = ", ".join(f"{k}: {v}" for k, v in prep["display"].items()) or "nothing yet"
+                    return (f"Creating a new **{friendly_name}**. So far I have {got}.\n\n" + "\n".join(f"- {q}" for q in prep["questions"])
+                            + "\n\nReply with the details, say *skip* for anything you don't want to fill, or type *cancel*.", [])
+                crud_op = CrudOperation(action="CREATE", table=state.entity_name, record_id=None, fields=prep["fields"])
+                is_valid, err, context = await validate_operation(crud_op, state.client_id, "SYSTEM", db_session)
+                if not is_valid:
+                    state.current_step = "collect_fields"
+                    db_session.add(state)
+                    await db_session.commit()
+                    return f"I can't create this yet: {err}\n\nReply with the missing details (or type *cancel*).", []
+                op_id = str(uuid.uuid4())
+                state.collected_data = {**state.collected_data, "operation_id": op_id, "operation_data": crud_op.model_dump(), "ui_label": friendly_name}
+                state.current_step = "confirm"
+                db_session.add(state)
+                await db_session.commit()
+                payload = {"action": "CREATE", "entity_label": friendly_name, "fields": prep["display"], "operation_id": op_id}
+                note = ("\n\nNot saved (no matching field): " + "; ".join(prep["not_saved"])) if prep.get("not_saved") else ""
+                return f"Please confirm the creation of the new **{friendly_name}**.{note}", [
+                    {"type": "confirmation", "payload": payload},
+                    {"type": "crud_confirmation", "payload": payload}
+                ]
+
         try:
             if parsed_form and isinstance(parsed_form, dict):
                 crud_fields = state.collected_data.get("extracted_fields", {}) if state.collected_data else {}
