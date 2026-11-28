@@ -96,6 +96,33 @@ async def list_links(client_id: int = Query(...), table: Optional[str] = None, c
     return (await session.execute(stmt.order_by(CatalogLink.child_table, CatalogLink.column))).scalars().all()
 
 
+class LinkPatch(BaseModel):
+    parent_table: Optional[str] = None
+    display_column: Optional[str] = None
+    status: Optional[str] = None  # draft | approved | rejected
+
+
+@router.patch("/links/{link_id}")
+async def update_link(link_id: int, patch: LinkPatch, session: AsyncSession = Depends(get_session),
+                      admin=Depends(get_current_active_admin)):
+    row = await session.get(CatalogLink, link_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Link not found")
+    if patch.status and patch.status not in ("draft", "approved", "rejected"):
+        raise HTTPException(status_code=400, detail="status must be draft, approved or rejected")
+    changes = patch.model_dump(exclude_none=True)
+    for k, v in changes.items():
+        setattr(row, k, v)
+    if set(changes) - {"status"}:
+        row.evidence = "edited by admin"
+        row.confidence = "high"
+        row.status = changes.get("status", "approved")
+    session.add(row)
+    await session.commit()
+    await session.refresh(row)
+    return row
+
+
 @router.get("/resolve")
 async def resolve(q: str, client_id: int = Query(...), session: AsyncSession = Depends(get_session),
                   admin=Depends(get_current_active_admin)):

@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Set
 import sqlglot
 from sqlglot import exp
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import or_
 from sqlmodel import select
 
 from app.models.catalog import CatalogEntity, CatalogLink
@@ -89,7 +90,7 @@ async def _context(session: AsyncSession, client_id: int, db: ClientDB, question
                 tables.append(t)
     links = (await session.execute(select(CatalogLink).where(
         CatalogLink.client_id == client_id, CatalogLink.status != "rejected",
-        CatalogLink.confidence != "low"))).scalars().all()
+        or_(CatalogLink.confidence != "low", CatalogLink.status == "approved")))).scalars().all()
     # add the lookup tables that context tables point to (customer_id -> customer), so names can be shown
     for l in links:
         if l.child_table in tables and l.parent_table and l.parent_table not in tables and len(tables) < MAX_TABLES:

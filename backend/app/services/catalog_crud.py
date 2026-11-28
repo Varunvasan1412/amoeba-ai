@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import or_
 from sqlmodel import select
 
 from app.models.catalog import CatalogEntity, CatalogLink
@@ -262,7 +263,7 @@ async def find_records(session: AsyncSession, client_id: int, table: str, record
         return None
     links = (await session.execute(select(CatalogLink).where(
         CatalogLink.client_id == client_id, CatalogLink.child_table == table,
-        CatalogLink.status != "rejected", CatalogLink.confidence != "low"))).scalars().all()
+        CatalogLink.status != "rejected", or_(CatalogLink.confidence != "low", CatalogLink.status == "approved")))).scalars().all()
     schema, ctx_links = {}, []
     for t in [table] + [l.parent_table for l in links if l.parent_table]:
         if t in schema or not _IDENT.match(t or ""):

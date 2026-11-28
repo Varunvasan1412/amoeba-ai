@@ -14,7 +14,8 @@ import {
   Archive,
   Users,
   Building2,
-  ShieldCheck
+  ShieldCheck,
+  BookOpen
 } from "lucide-react";
 import { useAdmin } from "../context/AdminContext";
 import { useAuth } from "../context/AuthContext";
@@ -92,6 +93,15 @@ export default function AdminDashboard() {
       color: "indigo",
       permission: "access_routing",
       featureKey: "feature_routing_enabled"
+    },
+    {
+      title: "Screen Catalog",
+      description: "Review the screens, words and table links found automatically from the client's app. Approve in one click.",
+      icon: BookOpen,
+      to: "/admin/catalog",
+      color: "blue",
+      permission: "configure_system",
+      featureKey: "feature_semantic_enabled"
     },
     {
       title: "Data Flow Overrides",

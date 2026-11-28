@@ -10,6 +10,7 @@ import RelationshipGovernance from "./pages/RelationshipGovernance";
 import OnboardingWizard from "./pages/admin/OnboardingWizard";
 import RouteMap from "./pages/admin/RouteMap";
 import SemanticMappingsPage from "./pages/admin/SemanticMappingsPage";
+import CatalogReviewPage from "./pages/admin/CatalogReviewPage";
 import LegacyOnboarding from "./pages/LegacyOnboarding";
 import Login from "./pages/Login";
 import ProtectedRoute from "./components/ProtectedRoute";
@@ -88,6 +89,11 @@ export default function App() {
                         <Route path="routes" element={
                             <RoleGuard permission="configure_system">
                                 <RouteMap />
+                            </RoleGuard>
+                        } />
+                        <Route path="catalog" element={
+                            <RoleGuard permission="configure_system">
+                                <CatalogReviewPage />
                             </RoleGuard>
                         } />
                         <Route path="semantic-mappings" element={
