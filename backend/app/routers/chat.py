@@ -505,6 +505,34 @@ async def execute_read_pipeline(
     
     print(f"🔧 [INTELLIGENT READ] Processing '{friendly_name}' (table: {table_name}) for query: '{user_text}'", flush=True)
 
+    # Entity catalog path: the LLM writes one checked, read-only query from the catalog context.
+    from app.services import catalog_service
+    if await catalog_service.has_catalog(local_session, int(client_id)):
+        from app.services.catalog_report import answer as catalog_answer
+        rep = await catalog_answer(local_session, int(client_id), user_text, hint_table=table_name)
+        if rep and rep.get("rows") is not None:
+            rows, title = rep["rows"], rep.get("title") or friendly_name
+            print(f"📊 [CATALOG REPORT] {len(rows)} row(s): {rep['sql'][:200]}", flush=True)
+            actions_list = []
+            if len(rows) == 1 and len(rows[0]) <= 3 and not any(isinstance(v, str) and len(v) > 40 for v in rows[0].values()):
+                facts = " · ".join(f"{k}: **{v}**" for k, v in rows[0].items())
+                response_text = f"**{title}**: {facts}"
+            elif rows:
+                actions_list.append({"type": "data_table", "payload": {"title": title, "headers": list(rows[0].keys()), "rows": rows, "total": len(rows)}})
+                response_text = f"Found **{len(rows)}** row(s) for **{title}**."
+            else:
+                response_text = f"No records found for **{title}**."
+            if rep.get("explanation"):
+                response_text += f"\n\n_{rep['explanation']}_"
+            actions_list.append({"type": "query_insight", "payload": {"engine": "catalog", "engine_label": "🧭 Catalog", "table": title}})
+            ai_msg = ChatMessage(role="ai", content=response_text, actions=actions_list, client_id=client_id, session_id=s_id)
+            local_session.add(ai_msg)
+            await local_session.commit()
+            await websocket.send_json({"text": response_text, "actions": actions_list, "type": "chat_response", "engine": "catalog"})
+            await websocket.send_json({"type": "done", "session_id": s_id})
+            return True
+        print("↩️ [CATALOG REPORT] no answer from catalog path; using legacy read pipeline", flush=True)
+
     client_config = await local_session.get(ClientConfig, int(client_id))
     if client_config and client_config.db_connection_url:
         current_db_url.set(client_config.db_connection_url)

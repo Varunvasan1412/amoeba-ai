@@ -24,6 +24,19 @@ STATUS_RANK = {"approved": 2, "draft": 1}
 
 
 # ------------------------------------------------------------------ import
+def _text(v, limit: int = 2000) -> Optional[str]:
+    """AI output is data, not a contract: coerce whatever shape came back into plain text."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, str):
+        return v[:limit]
+    if isinstance(v, dict):
+        return "; ".join(f"{k}: {_text(x, limit)}" for k, x in v.items() if x not in (None, ""))[:limit]
+    if isinstance(v, (list, tuple)):
+        return "; ".join(t for t in (_text(x, limit) for x in v) if t)[:limit]
+    return str(v)[:limit]
+
+
 def _join_url(base: str, rel: str) -> str:
     if not base:
         return "/" + rel.lstrip("/")
@@ -39,16 +52,16 @@ async def import_catalog(session: AsyncSession, client_id: int, labeled: Dict[st
     for s in labeled.get("screens", []):
         url = _join_url(app_base, s["url"])
         fields = dict(
-            name=(s.get("name") or s.get("menu_path") or s["url"])[:200],
-            description=s.get("description"),
+            name=(_text(s.get("name")) or _text(s.get("menu_path")) or s["url"])[:200],
+            description=_text(s.get("description")),
             synonyms=[w for w in (s.get("synonyms") or []) if isinstance(w, str)][:20],
-            menu_path=s.get("menu_path"),
+            menu_path=_text(s.get("menu_path")),
             kind=s.get("kind") or "transaction",
             actions=s.get("actions") or ["navigate"],
             primary_table=s.get("primary_table"),
             related_tables=(s.get("related_tables") or [])[:10],
             filters=(s.get("filters") or [])[:15],
-            stage=s.get("stage"),
+            stage=_text(s.get("stage")),
             confidence=s.get("confidence") or "medium",
         )
         row = existing.get(url)

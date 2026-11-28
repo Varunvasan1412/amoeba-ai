@@ -63,9 +63,10 @@ def analyse_sql(sql):
     filters = set()
     where = tree.args.get("where")
     if where is not None:
-        for cond in where.find_all(exp.EQ, exp.In, exp.NEQ):
-            left = cond.this if not isinstance(cond, exp.EQ) else cond.left
-            if isinstance(left, exp.Column) and not isinstance(getattr(cond, "expression", None), exp.Column):
+        # comparisons too: "status_id > 0" is how many screens pick their rows
+        for cond in where.find_all(exp.EQ, exp.In, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Is):
+            left = cond.this
+            if isinstance(left, exp.Column) and not isinstance(cond.args.get("expression"), exp.Column):
                 filters.add(cond.sql(dialect="mysql")[:120])
     return {"kind": tree.key.upper(), "tables": tables, "joins": sorted(joins), "filters": sorted(filters)[:10]}
 
@@ -297,7 +298,7 @@ async def main():
                     a = analyse_sql(sql)
                     if not a or not a["tables"]:
                         continue
-                    stmts.append({"sql": sql[:600]} | a)
+                    stmts.append({"sql": sql[:8000]} | a)
                     for t in a["tables"]:
                         tables[t] = tables.get(t, 0) + 1
                 results.append({

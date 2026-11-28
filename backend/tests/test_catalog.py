@@ -140,3 +140,65 @@ def test_create_values():
     assert isinstance(f["city_id"], int) and isinstance(f["designation_id"], int)
     assert ravi["fields"]["name"] == "Ravi" and ravi["display"].get("City") == "Erode"
     assert any("software engineer" in q for q in ravi["questions"])
+
+
+# ---------------------------------------------------------------- questions & reports (needs the local new-look MySQL)
+# Expected answers were computed by hand with SQL on the new-look test database (2026-11-28).
+REPORT_CASES = [
+    ("how many quotations do we have?", 12),
+    ("how many job cards are there", 2),
+    ("what is the total invoice value?", 1226814),
+    ("how much balance is pending to collect on invoices", 62082),
+    ("how many customers do we have", 7),
+    ("which customer has the most quotations?", "Dhanushka"),
+]
+
+
+def _contains(rows, want):
+    for r in rows or []:
+        for v in r.values():
+            if isinstance(want, str) and isinstance(v, str) and want.lower() in v.lower():
+                return True
+            if not isinstance(want, str):
+                try:
+                    if abs(float(v) - want) <= max(1, abs(want) * 0.001):
+                        return True
+                except (TypeError, ValueError):
+                    pass
+    return False
+
+
+def test_reports():
+    from app.services import catalog_crud, catalog_report
+    db = catalog_crud.ClientDB(NEWLOOK_DB)
+    try:
+        asyncio.run(db.fetch("SELECT 1"))
+    except Exception:
+        pytest.skip("new-look MySQL not reachable")
+
+    async def fake_db(session, cid):
+        return db
+    catalog_report.client_db = fake_db
+    llm = make_openai_chat(os.getenv("CATALOG_TEST_MODEL", "gpt-5.6-luna"), 0)
+
+    async def run():
+        engine, maker, _ = await make_db()
+        out = []
+        async with maker() as s:
+            for q, want in REPORT_CASES:
+                rep = await catalog_report.answer(s, 1, q, llm=llm)
+                out.append((q, want, rep))
+            listing = await catalog_report.answer(s, 1, "list all quotations with customer name", llm=llm)
+        await engine.dispose()
+        return out, listing
+
+    out, listing = asyncio.run(run())
+    wrong = []
+    for q, want, rep in out:
+        ok = bool(rep and _contains(rep.get("rows"), want))
+        print(f"{'OK ' if ok else 'BAD'} {q!r:55} want={want} got={(rep or {}).get('rows')}  sql={(rep or {}).get('sql')}")
+        if not ok:
+            wrong.append(q)
+    assert listing and listing["rows"] and len(listing["rows"]) == 12, (listing or {}).get("sql")
+    assert any("customer" in k.lower() for k in listing["rows"][0]), listing["rows"][0]
+    assert not wrong, wrong

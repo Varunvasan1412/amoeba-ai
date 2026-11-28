@@ -17,6 +17,36 @@ d = json.load(open(path, encoding="utf-8"))
 pages = [p for p in d["pages"] if not re.search(r"/\d+$", p["url"])]  # drop per-record links (edit/15 ...)
 
 
+DATE_LITERAL = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _filters(sql):
+    """Re-derive WHERE conditions (incl. comparisons) from the stored SQL, so old traces benefit too."""
+    try:
+        import sqlglot
+        from sqlglot import exp
+        tree = sqlglot.parse_one(sql, read="mysql")
+        if tree is None:
+            return None
+        where = tree.args.get("where")
+        if where is None:
+            return []
+        out = []
+        for c in where.find_all(exp.EQ, exp.In, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Is):
+            if isinstance(c.this, exp.Column) and not isinstance(c.args.get("expression"), exp.Column):
+                txt = c.sql(dialect="mysql")[:120]
+                if not DATE_LITERAL.search(txt):  # "invoice_date >= '2026-11-01'" is the page's default period, not its meaning
+                    out.append(txt)
+        return out
+    except Exception:
+        return None  # could not parse: callers fall back to the crawler's own list
+
+
+def _f(st):
+    got = _filters(st["sql"])
+    return got if got is not None else [f for f in st["filters"] if not DATE_LITERAL.search(f)]
+
+
 def norm(sql):
     s = re.sub(r"'(?:[^'\\]|\\.)*'", "?", sql)
     s = re.sub(r"\b\d+\b", "?", s)
@@ -42,7 +72,7 @@ for p in pages:
         if m:
             score[m.group(1)] += 2
         joins.update(st["joins"])
-        filters.update(st["filters"])
+        filters.update(_f(st))
     ranked = [t for t, _ in score.most_common()]
     for t in ranked:
         used[t] += 1
@@ -51,6 +81,23 @@ for p in pages:
         if parent and parent["primary_table"]:
             ranked = [parent["primary_table"]] + [t for t in ranked if t != parent["primary_table"]]
             score[parent["primary_table"]] = max(score[parent["primary_table"]], 3)
+    # The screen's definition = the conditions of its MAIN list query on the primary table, not a union of
+    # every query on the page (a page can also run a drafts query "status = 0" next to its list "status > 0").
+    main_filters, other_filters = [], set()
+    if ranked:
+        def is_main(st):
+            m = re.search(r"\bfrom\s+`?(\w+)`?", st["sql"], re.I)
+            return m and m.group(1) == ranked[0]
+        def weight(st):
+            sql = st["sql"]
+            counting = bool(re.match(r"\s*select\s+count\(\*\)\s+as\s+`?numrows", sql, re.I))  # pager counts
+            select_list = sql.split(" FROM ", 1)[0].count(",") if " FROM " in sql.upper() else 0
+            return (not counting, select_list, len(sql))
+        mains = sorted((st for st in own if is_main(st)), key=weight, reverse=True)
+        if mains:
+            main_filters = _f(mains[0])
+            for st in mains[1:]:
+                other_filters.update(f for f in (_f(st)) if f not in main_filters)
     kind = "report" if p["url"].startswith(("report", "reports")) else ("master" if p["url"].startswith("master") else "transaction")
     catalog.append({
         "label": p["label"],
@@ -61,7 +108,8 @@ for p in pages:
         "primary_table": ranked[0] if ranked else None,
         "related_tables": ranked[1:8],
         "joins": sorted(joins)[:15],
-        "filters": sorted(filters)[:15],
+        "filters": main_filters[:15] if ranked else sorted(filters)[:15],
+        "other_filters": sorted(other_filters)[:15],  # other queries on the page (tabs, drafts, counters)
         "tabs": p.get("tabs") or [],
         "columns": p.get("columns") or [],
         "confidence": "high" if ranked and score[ranked[0]] >= 3 else ("medium" if ranked else "none"),

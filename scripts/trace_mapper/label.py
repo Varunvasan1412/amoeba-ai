@@ -50,8 +50,10 @@ Return JSON: {{"pages": [{{"url": ..., "name": ..., "description": ..., "synonym
   including common Indian-English business terms, abbreviations (e.g. "QT", "DC", "PO", "GRN") and plurals.
   Do not add words that equally fit a different screen in the list.
 - actions: subset of ["navigate","list","create","edit","report","export"] that make sense here.
-- stage: if the filters show this screen is one step of a workflow on a shared table (e.g. status_id = 3),
-  describe it like "enquiry_status_id = 3 (Cutting)"; else null.
+- stage: "filters" are the conditions of the screen's MAIN list; "other_queries_on_page" are other tabs or
+  counters on the same page (e.g. drafts). If the filters show this screen is one step of a workflow on a shared
+  table, describe the main list like "enquiry_status_id > 0 (all quotations; drafts are enquiry_status_id = 0)"
+  or "enquiry_status_id = 3 (Cutting)"; mention other tabs briefly. Else null.
 Only use the facts given. Return every url you were given, unchanged."""
 
 TABLE_SYSTEM = f"""You classify database tables of a business application used by {BUSINESS}.
@@ -73,7 +75,7 @@ def label_pages():
 
     def run(batch):
         facts = [{"url": p["url"], "menu_path": p["menu_path"], "heading": p["page_heading"], "primary_table": p["primary_table"],
-                  "related_tables": p["related_tables"][:5], "filters": p["filters"][:6], "columns": p["columns"][:15],
+                  "related_tables": p["related_tables"][:5], "filters": p["filters"][:6], "other_queries_on_page": p.get("other_filters", [])[:4], "columns": p["columns"][:15],
                   "tabs": p["tabs"][:8], "form_inputs": inputs.get(p["url"], [])[:20]} for p in batch]
         return ask(PAGE_SYSTEM, json.dumps(facts, ensure_ascii=False))["pages"]
 
