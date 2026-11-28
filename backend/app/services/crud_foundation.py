@@ -69,7 +69,7 @@ async def validate_operation(operation: CrudOperation, client_id: int, user_id: 
         return False, "Unauthorized operation.", {}
 
     # 3. Bulk Modification Check (Phase 2 constraint)
-    if operation.action.upper() in ["UPDATE", "DELETE"] and not operation.record_id:
+    if operation.action.upper() in ["UPDATE", "DELETE"] and (operation.record_id is None or str(operation.record_id).strip() == ""):
         return False, "Bulk UPDATE/DELETE is disabled. A specific record_id must be provided.", {}
 
     # 4. App Concept Boundary Check
@@ -177,6 +177,16 @@ async def execute_crud_operation(operation: CrudOperation, client_id: int, user_
                     raise ValueError("Delete failed: Record not found, or it does not belong to this App Concept.")
                     
             elif action == "CREATE":
+                # Legacy databases sometimes lose AUTO_INCREMENT (e.g. a dump restored without it): every insert
+                # would then get id 0 and collide. Give the new row the next free id in the same transaction.
+                if "id" not in {k.lower() for k in operation.fields} and conn.dialect.name == "mysql":
+                    col = (await conn.execute(text(
+                        "SELECT extra, column_default FROM information_schema.columns "
+                        "WHERE table_schema = DATABASE() AND table_name = :t AND column_name = 'id'"), {"t": operation.table})).first()
+                    if col is not None and "auto_increment" not in str(col[0] or "").lower() and col[1] is None:
+                        next_id = (await conn.execute(text(f"SELECT COALESCE(MAX(id), 0) + 1 FROM {operation.table} FOR UPDATE"))).scalar()
+                        operation.fields = {**operation.fields, "id": int(next_id)}
+                        operation.record_id = int(next_id)
                 cols = list(operation.fields.keys())
                 param_keys = [f"val_{i}" for i in range(len(cols))]
                 

@@ -951,11 +951,20 @@ async def websocket_endpoint(
                                     
                                 op = CrudOperation(**op_data)
                                 try:
-                                    # Execute
-                                    await execute_crud_operation(op, client_id, "SYSTEM", local_session)
+                                    # Execute against the client's own database, and report what really happened
+                                    client_cfg = await local_session.get(ClientConfig, int(client_id))
+                                    ok, exec_msg = await execute_crud_operation(op, client_id, "SYSTEM", local_session,
+                                                                                client_cfg.db_connection_url if client_cfg else "")
                                     await local_session.delete(state)
                                     await local_session.commit()
-                                    
+                                    if not ok:
+                                        fail_msg = f"The {op.action.lower()} was not saved: {exec_msg}"
+                                        local_session.add(ChatMessage(role="ai", content=fail_msg, client_id=client_id, session_id=session_id))
+                                        await local_session.commit()
+                                        await websocket.send_json({"text": fail_msg, "type": "chat_response", "actions": []})
+                                        await websocket.send_json({"type": "done", "session_id": session_id})
+                                        continue
+
                                     success_msg = f"Successfully executed {op.action} on {state.collected_data.get('ui_label', op.table)}."
                                     ai_msg = ChatMessage(role="ai", content=success_msg, client_id=client_id, session_id=session_id)
                                     local_session.add(ai_msg)
@@ -1328,7 +1337,13 @@ async def websocket_endpoint(
                                 if catalog_on:
                                     # A reply inside an ongoing flow ("production manager", "skip department") continues
                                     # that flow; only fresh messages are routed.
-                                    if not await _active_conv(local_session, cat_client, s_id):
+                                    pending = await _active_conv(local_session, cat_client, s_id)
+                                    if pending is not None and pending.current_step == "select_record"                                             and user_text.strip() not in ((pending.collected_data or {}).get("selection_map") or {}):
+                                        # A new message instead of picking from the offered list: drop the list.
+                                        await local_session.delete(pending)
+                                        await local_session.commit()
+                                        pending = None
+                                    if pending is None:
                                         cat_route = await catalog_service.route_message(local_session, cat_client, user_text)
                                         if cat_route:
                                             r_ent = cat_route.get("entity")

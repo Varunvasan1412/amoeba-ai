@@ -328,7 +328,7 @@ async def handle_create_flow(user_input: str, state: ConversationState, db_sessi
                 pass
         return "Client configuration not found.", []
 
-    friendly_name = await get_friendly_entity_label(state.client_id, state.entity_name, db_session, module=state.module)
+    friendly_name = (state.collected_data or {}).get("ui_label") or await get_friendly_entity_label(state.client_id, state.entity_name, db_session, module=state.module)
     if state.module:
         log_event(state.client_id, action="CONTEXT_MODULE_USED", entity=friendly_name, table_name=state.entity_name, details={"module": state.module, "intent": "create"})
     
@@ -528,7 +528,7 @@ async def handle_read_flow(user_input: str, state: ConversationState, db_session
     if ui_label:
         friendly_name = ui_label
     else:
-        friendly_name = await get_friendly_entity_label(state.client_id, state.entity_name, db_session, module=state.module)
+        friendly_name = (state.collected_data or {}).get("ui_label") or await get_friendly_entity_label(state.client_id, state.entity_name, db_session, module=state.module)
     if state.module:
         log_event(state.client_id, action="CONTEXT_MODULE_USED", entity=friendly_name, table_name=state.entity_name, details={"module": state.module, "intent": "read"})
     
@@ -547,7 +547,7 @@ async def handle_update_flow(user_input: str, state: ConversationState, db_sessi
                 pass
         return "Client configuration not found.", []
 
-    friendly_name = await get_friendly_entity_label(state.client_id, state.entity_name, db_session, module=state.module)
+    friendly_name = (state.collected_data or {}).get("ui_label") or await get_friendly_entity_label(state.client_id, state.entity_name, db_session, module=state.module)
     if state.module:
         log_event(state.client_id, action="CONTEXT_MODULE_USED", entity=friendly_name, table_name=state.entity_name, details={"module": state.module, "intent": "update"})
     
@@ -572,9 +572,33 @@ async def handle_update_flow(user_input: str, state: ConversationState, db_sessi
             if not record_id:
                 return "Invalid selection. Please select a valid record from the options provided.", []
             return await _catalog_stage_update(record_id, state.collected_data.get("original_request", ""), state, db_session, friendly_name)
-        elif state.current_step == "catalog_update_fields":
+        elif state.current_step == "catalog_update_fields" or (
+                state.current_step == "collect_update_fields" and (state.collected_data or {}).get("catalog")):
+            # typed reply instead of the form ("change the site location to Erode")
             full = (state.collected_data.get("original_request", "") + ". " + user_input).strip(". ")
             return await _catalog_stage_update(state.collected_data.get("record_id"), full, state, db_session, friendly_name)
+
+    if state.current_step == "collect_update_fields" and parsed_form and (state.collected_data or {}).get("catalog"):
+        from app.services import catalog_crud
+        record_id = state.collected_data.get("record_id")
+        record = await catalog_crud.load_record(db_session, state.client_id, state.entity_name, record_id) or state.collected_data.get("record_data", {})
+        diff = await catalog_crud.describe_changes(db_session, state.client_id, state.entity_name, record, parsed_form)
+        if not diff["fields"]:
+            await db_session.delete(state)
+            await db_session.commit()
+            return "Nothing was changed, so there is nothing to save.", []
+        crud_op = CrudOperation(action="UPDATE", table=state.entity_name, record_id=record_id, fields=diff["fields"])
+        is_valid, err, _ = await validate_operation(crud_op, state.client_id, "SYSTEM", db_session)
+        if not is_valid:
+            return f"Validation failed: {err}", []
+        op_id = str(uuid.uuid4())
+        label = state.collected_data.get("record_label") or friendly_name
+        state.collected_data = {**state.collected_data, "operation_id": op_id, "operation_data": crud_op.model_dump(), "ui_label": friendly_name}
+        state.current_step = "confirm"
+        db_session.add(state)
+        await db_session.commit()
+        payload = {"action": "UPDATE", "entity_label": friendly_name, "record_label": label, "fields": diff["display"], "operation_id": op_id}
+        return f"Please confirm the updates for **{label}**.", [{"type": "confirmation", "payload": payload}, {"type": "crud_confirmation", "payload": payload}]
 
     if state.current_step == "collect_update_fields" and parsed_form:
         record_id = state.collected_data.get("record_id")
@@ -638,7 +662,7 @@ async def handle_update_flow(user_input: str, state: ConversationState, db_sessi
             
         result = await CRUDService.read_records(
             table_name=state.entity_name, 
-            filters={"id": record_id}, 
+            filters={"id": int(record_id) if str(record_id).isdigit() else record_id},  # ids come back as text from the picker
             limit=1, 
             client_id=state.client_id
         )
@@ -837,6 +861,15 @@ async def _catalog_stage_update(record_id: Any, request: str, state: Conversatio
         await db_session.commit()
         return f"I couldn't prepare that update ({e}). Please try again.", []
     label = catalog_crud.record_label(friendly_name, {k: v for k, v in record.items() if k in ("id", "name", "number", "code") or "name" in k or "number" in k})
+    if up.get("nothing_requested"):
+        # "edit QT-10": nothing to change was named -> show the record in an edit form with a Submit button.
+        form = await catalog_crud.build_edit_form(db_session, state.client_id, state.entity_name, record, friendly_name)
+        state.current_step = "collect_update_fields"
+        state.collected_data = {**(state.collected_data or {}), "record_id": record_id, "record_data": record,
+                                "record_label": label, "catalog": True, "original_request": request}
+        db_session.add(state)
+        await db_session.commit()
+        return f"Here is **{label}**. Change what you need and press Submit:", [{"type": "form", "payload": form}]
     if up["questions"]:
         state.current_step = "catalog_update_fields"
         state.collected_data = {**(state.collected_data or {}), "record_id": record_id, "original_request": request}
@@ -863,7 +896,7 @@ async def _catalog_stage_update(record_id: Any, request: str, state: Conversatio
 
 
 async def handle_delete_flow(user_input: str, state: ConversationState, db_session: AsyncSession) -> Tuple[str, List[Any]]:
-    friendly_name = await get_friendly_entity_label(state.client_id, state.entity_name, db_session, module=state.module)
+    friendly_name = (state.collected_data or {}).get("ui_label") or await get_friendly_entity_label(state.client_id, state.entity_name, db_session, module=state.module)
     if state.module:
         log_event(state.client_id, action="CONTEXT_MODULE_USED", entity=friendly_name, table_name=state.entity_name, details={"module": state.module, "intent": "delete"})
     
@@ -921,7 +954,7 @@ async def handle_delete_flow(user_input: str, state: ConversationState, db_sessi
             
         result = await CRUDService.read_records(
             table_name=state.entity_name, 
-            filters={"id": record_id}, 
+            filters={"id": int(record_id) if str(record_id).isdigit() else record_id},  # ids come back as text from the picker
             limit=1, 
             client_id=state.client_id
         )

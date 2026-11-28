@@ -16,11 +16,12 @@ type ChatMessage = {
 };
 
 // Memoized Message Bubble for performance
-const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSwitchMode, onEdit, darkMode }: { 
+const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSwitchMode, onEdit, onEvent, darkMode }: { 
     msg: ChatMessage, 
     index: number,
     isLatest?: boolean,
-    onSelect?: (val: string, index?: number) => void, 
+    onSelect?: (val: string, index?: number, sendValue?: string) => void, 
+    onEvent?: (type: "crud_confirm" | "crud_cancel", label: string) => void,
     onSubmitForm?: (data: any) => void,
     onSwitchMode?: (mode: "assistant" | "operations") => void,
     onEdit?: (text: string, index: number) => void,
@@ -33,6 +34,8 @@ const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSw
   const formAction = msg.actions?.find(a => a.type === "form");
   const formRequest = msg.actions?.find(a => a.type === "form_request"); // Legacy
   const confirmation = msg.actions?.find(a => a.type === "confirmation");
+  // create/update/delete cards: Confirm must send the staged operation's confirm event, not the word "Yes"
+  const crudConfirmation = msg.actions?.find(a => a.type === "crud_confirmation");
   const success = msg.actions?.find(a => a.type === "success");
   const switchModeAction = msg.actions?.find(a => a.type === "SWITCH_MODE");
   const sourcesAction = msg.actions?.find(a => a.type === "SOURCES");
@@ -173,7 +176,7 @@ const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSw
                     <span className="text-[9px] opacity-60 mt-1 italic text-right">Edited</span>
                 )}
             </div>
-        ) : (choices || entitySelection || recordSelection || formAction || formRequest || confirmation || success || switchModeAction || dataTable) ? (
+        ) : (choices || entitySelection || recordSelection || formAction || formRequest || confirmation || crudConfirmation || success || switchModeAction || dataTable) ? (
             <div className={`font-sans text-sm ${darkMode ? 'text-gray-200' : 'text-gray-800'}`}>
                 {/* Paginated Data Table */}
                 {dataTable && dataTable.payload && (() => {
@@ -515,8 +518,8 @@ const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSw
                     {filteredRecords.length > 0 ? (
                         filteredRecords.map((r: any) => (
                             <button
-                                key={r.id}
-                                onClick={() => onSelect && onSelect(r.id.toString())}
+                                key={r.token ?? r.id}
+                                onClick={() => onSelect && onSelect(r.label, undefined, String(r.token ?? r.id))}
                                 className={`text-left text-xs p-2.5 rounded-lg transition-colors border border-transparent ${
                                     darkMode ? 'text-gray-300 hover:bg-gray-800 hover:border-gray-700' : 'text-gray-700 hover:bg-blue-50 hover:border-blue-100'
                                 }`}
@@ -578,17 +581,33 @@ const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSw
             </div>
         )}
 
-        {/* Confirmation Buttons */}
-        {msg.role === "ai" && confirmation && (
+        {/* What will be saved: field -> value, or old -> new for updates */}
+        {msg.role === "ai" && (confirmation || crudConfirmation)?.payload?.fields && Object.keys((confirmation || crudConfirmation).payload.fields).length > 0 && (
+            <div className={`rounded-xl p-3 mt-1 w-full max-w-xs text-xs border ${darkMode ? 'bg-gray-900 border-gray-700 text-gray-300' : 'bg-white border-gray-100 text-gray-700'}`}>
+                {Object.entries((confirmation || crudConfirmation).payload.fields as Record<string, any>).map(([k, v]) => (
+                    <div key={k} className="flex justify-between gap-3 py-1 border-b last:border-b-0 border-gray-100/60">
+                        <span className="font-semibold text-gray-500 shrink-0">{k}</span>
+                        {v && typeof v === "object" && "new" in v ? (
+                            <span className="text-right"><span className="line-through text-gray-400">{String(v.old ?? "—")}</span> → <b>{String(v.new ?? "—")}</b></span>
+                        ) : (
+                            <span className="text-right font-medium">{String(v)}</span>
+                        )}
+                    </div>
+                ))}
+            </div>
+        )}
+
+        {/* Confirmation Buttons: only on the latest card. An older card's Confirm would act on the CURRENT pending operation. */}
+        {msg.role === "ai" && (confirmation || crudConfirmation) && isLatest && (
             <div className="flex gap-2 mt-2">
                 <button 
-                    onClick={() => onSelect && onSelect("Yes")}
+                    onClick={() => crudConfirmation && onEvent ? onEvent("crud_confirm", "Confirm") : onSelect && onSelect("Yes")}
                     className="bg-red-600 text-white px-6 py-2 rounded-xl text-sm font-semibold hover:bg-red-700 transition-all shadow-md"
                 >
                     Confirm
                 </button>
                 <button 
-                    onClick={() => onSelect && onSelect("Cancel")}
+                    onClick={() => crudConfirmation && onEvent ? onEvent("crud_cancel", "Cancel") : onSelect && onSelect("Cancel")}
                     className={`px-6 py-2 rounded-xl text-sm font-semibold transition-all border ${
                         darkMode 
                         ? 'bg-gray-800 text-gray-400 border-gray-700 hover:bg-gray-700 hover:text-gray-300' 
@@ -1091,9 +1110,9 @@ export default function ChatWidget() {
   };
 
     /* Helper to handle choice selection */
-    const handleChoiceSelect = useCallback((label: string, index?: number) => {
-        // Send the index if available, otherwise fallback to label
-        const textToSend = index !== undefined ? index.toString() : label;
+    const handleChoiceSelect = useCallback((label: string, index?: number, sendValue?: string) => {
+        // Send an explicit value (e.g. a record token) if given, else the index, else the label
+        const textToSend = sendValue !== undefined ? sendValue : index !== undefined ? index.toString() : label;
         
         // Show the label as a user message for visual consistency
         pendingNewAIMessage.current = true;
@@ -1110,6 +1129,16 @@ export default function ChatWidget() {
              };
              socketRef.current.send(JSON.stringify(payload));
              setIsTyping(true);
+        }
+    }, [isConnected, chatMode, currentApiKey, currentSessionId]);
+
+    /* Confirm / cancel a staged create, update or delete (the backend executes it on crud_confirm) */
+    const handleCrudEvent = useCallback((type: "crud_confirm" | "crud_cancel", label: string) => {
+        pendingNewAIMessage.current = true;
+        setMessages((prev) => [...prev, { role: "user" as const, text: label }]);
+        if (socketRef.current && isConnected) {
+            socketRef.current.send(JSON.stringify({ type, session_id: currentSessionId, api_key: currentApiKey, mode: chatMode }));
+            setIsTyping(true);
         }
     }, [isConnected, chatMode, currentApiKey, currentSessionId]);
 
@@ -1361,6 +1390,7 @@ export default function ChatWidget() {
                       onSubmitForm={handleFormSubmit} 
                       onSwitchMode={handleSwitchAndResend}
                       onEdit={handleEdit}
+                      onEvent={handleCrudEvent}
                       darkMode={darkMode}
                     />
                   </div>

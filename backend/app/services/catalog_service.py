@@ -230,6 +230,12 @@ async def route_message(session: AsyncSession, client_id: int, query: str, llm=N
     chosen = by_id.get(int(sid)) if sid.isdigit() else None
     names = [e.name for e in cands]
 
+    # Rule: if the message contains a screen's exact name or one of its words ("qt slip"), and the model picked a
+    # screen that doesn't, the user's own words win. Ties between several exact matches are left to the model.
+    exact = [e for e in cands if _score(query, e) >= 3.0]
+    if chosen is not None and exact and chosen not in exact and len({e.primary_table for e in exact}) == 1:
+        chosen = max(exact, key=lambda e: _score(query, e))
+
     rec = (decision.get("record_action") or "").lower()
     if rec == "create" and not decision.get("gives_record_details") and chosen is not None:
         # "I want to add a new employee" with no details: open the empty add form instead of a chat interview.

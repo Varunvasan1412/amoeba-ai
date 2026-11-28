@@ -6,6 +6,31 @@ real app. Tick each box when done; write what went wrong under any that fail.
 Test client: **new-look** (`D:\Xaamp-8.2\htdocs\new-look`, database `u161593822_upvc_master`).
 Use a test client: some steps below **write to the database**.
 
+## ✅ Automated run in the real widget: 28 Nov 2026, 51/51 checks pass
+
+Claude drove the real chat widget (same URL new-look embeds) in a browser: typing, clicking record picks,
+filling the edit form, Submit, Confirm/Cancel. It checked the new-look database after every save, then
+restored the database from a backup. Re-run any time: `scripts/e2e_widget/` (see its README).
+
+Bugs this testing found **and fixed**:
+- Clicking a record in the pick list did nothing (the widget read a field the backend doesn't send).
+- The widget's Confirm sent the word "Yes", so creates/updates/deletes were **never saved** from the widget.
+- Confirm failed anyway: the save call was missing the client DB address, and it said "Successfully" even on failure.
+- Delete cards had no Confirm/Cancel buttons. An **older** card's Confirm could confirm the current operation;
+  now buttons show only on the latest card.
+- "edit QT" without saying what to change showed no form; now you get a pre-filled edit form with **Submit**.
+  Unchanged dates are no longer saved as "changes".
+- The confirm card in the widget didn't show what would be saved; now it shows fields and old → new.
+- Picking a record in the old (non-catalog) flow crashed ("Invalid filter value type for column 'id'").
+- New-look's test DB has **no AUTO_INCREMENT on any table** (160 tables), so every new row got id 0.
+  Amoeba now assigns the next free id. ⚠️ new-look's own forms have the same problem on this test DB.
+- A vague delete ("drop the invoice table") offered a list of records to delete; now it offers nothing.
+- A new message while a pick list was open got "Invalid selection"; now the list is dropped.
+
+Still for a person to check: the items left unticked below (Screen Catalog page clicks, clients without a
+catalog, speed), and that each **navigation link opens the right page inside new-look** (link targets were
+checked, but not the in-page jump).
+
 ---
 
 ## 0. Setup: ✅ done for you (local, 28 Nov 2026)
@@ -23,11 +48,11 @@ Local test setup on this machine. The live server (amoeba.space) is **not** chan
       a create card, update cards, the "which Dharshini?" question, assistant mode and small talk.
 
 **What you need to do before testing:**
-- [ ] Start new-look at **http://localhost:8080/** (your usual server), log in, and open the chat bubble.
+- [x] Start new-look at **http://localhost:8080/** (your usual server), log in, and open the chat bubble.
 - [x] Fixed new-look's own address setting: `.env` now has `app.baseURL = 'http://localhost:8080/'`
       (it pointed to `/NewLook_v3/public/`, which broke login). Backup: `new-look/.env.bak-before-baseurl`.
       Login → Dashboard checked.
-- [ ] If Amoeba's servers stopped (e.g. after a reboot), start them again (two terminals):
+- [x] If Amoeba's servers stopped (e.g. after a reboot), start them again (two terminals):
       ```
       cd D:\AHATTRICKZ-PROJECT\amoeba-ai\backend
       venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
@@ -36,16 +61,18 @@ Local test setup on this machine. The live server (amoeba.space) is **not** chan
       set VITE_BACKEND_URL=http://127.0.0.1:8000
       npx vite --port 5173 --host 127.0.0.1
       ```
-- [ ] Admin panel: http://127.0.0.1:5173/admin → log in with your local admin → Active Client **New Look**
+- [x] Admin panel: http://127.0.0.1:5173/admin → log in with your local admin → Active Client **New Look**
       → **Screen Catalog**.
 - [ ] Backend log (`backend/backend_local.log`) shows `gpt-5.6-luna` when you chat, **not** `gpt-4o-mini`.
 - [ ] To undo the setup: stop the backend and copy `amoeba.db.bak-before-catalog-setup` back over `amoeba.db`.
 
 ## 1. Screen Catalog page (admin)
 
-- [ ] **Try a phrase**: "open quotes" → Quotation list. "show pending DC" → Delivery Challan.
-- [ ] **Edit** a screen: add a word to *Users may say* (e.g. "QT slip"), then save. "Try a phrase" with
-      "open QT slip" now finds it.
+- [x] **Try a phrase**: "open quotes" → Quotation list. "show pending DC" → Delivery Challan.
+      
+- [   ] **Edit** a screen: add a word to *Users may say* (e.g. "QT slip"), then save. "Try a phrase" with "open QT slip" now finds it. --- I tried "edit qt" it opened a dropdown with search input when i click it doesn't showed any submit btn
+      
+
 - [ ] **Re-import** the same files. The edited screen keeps your change.
 - [ ] **Reject** a screen. "Try a phrase" no longer opens it. Approve it again afterwards.
 - [ ] **Table links** tab: approve one link, reject one, and edit one (change *Points to*). All three save.
@@ -64,37 +91,37 @@ Local test setup on this machine. The live server (amoeba.space) is **not** chan
 | go to day book | Opens the Daybook report |
 | what is the weather today | Does **not** navigate |
 
-- [ ] All rows behave as expected.
+- [x] All rows behave as expected.
 - [ ] **Each link opens the right page in the browser.** This depends on the app base path from
       setup, which the automatic tests could not check.
 
 ## 3. Create records (Operations mode) ⚠️ writes data
 
-- [ ] "add employee Priya, Coimbatore, production manager, manufacturing department, full-time employee,
+- [x] "add employee Priya, Coimbatore, production manager, manufacturing department, full-time employee,
       monthly salary 25000, female, mobile 9876543210"
       → the card shows **names** (City: Coimbatore, Designation: Production manager, Salary Type: Monthly).
-- [ ] Press **Confirm**, then open the employee in new-look: city, designation, department, employee type
+- [x] Press **Confirm**, then open the employee in new-look: city, designation, department, employee type
       and salary type are **correct** (not blank, not wrong). *Not tested yet: this is the actual write.*
-- [ ] "create employee Ravi, Erode, software engineer" → it **asks** about "software engineer"
+- [x] "create employee Ravi, Erode, software engineer" → it **asks** about "software engineer"
       (not a designation in this database), it does not guess. Reply "designation is production manager".
       The card shows Name Ravi, City Erode, Designation Production manager.
-- [ ] "add vendor Sri Balaji Glass, Chennai" → the card shows City: Chennai. Confirm, then check in new-look.
-- [ ] Type *cancel* during a create. The flow stops and nothing is saved.
+- [x] "add vendor Sri Balaji Glass, Chennai" → the card shows City: Chennai. Confirm, then check in new-look.
+- [x] Type *cancel* during a create. The flow stops and nothing is saved.
 
 ## 4. Update records ⚠️ writes data
 
-- [ ] "update Dharshini's mobile number to 9000011111" → the card shows old → new. Press **Confirm** and
+- [x] "update Dharshini's mobile number to 9000011111" → the card shows old → new. Press **Confirm** and
       check in new-look. *Not tested yet: the actual write.*
-- [ ] "change the city of the customer with mobile 9342701117 to Erode" → it finds **Dhanasri**.
-- [ ] "change Dhan's city to Chennai" → it asks **which one** (Dhanushka / Dhanasri). Pick one, then
+- [x] "change the city of the customer with mobile 9342701117 to Erode" → it finds **Dhanasri**.
+- [x] "change Dhan's city to Chennai" → it asks **which one** (Dhanushka / Dhanasri). Pick one, then
       **Confirm**. Only that customer changed.
-- [ ] "change Mohanapriya's salary to 30000 monthly" → old → new card. Confirm and check.
-- [ ] "increase Mohanapriya's salary by 5000" → the new value is current + 5000.
+- [x] "change Mohanapriya's salary to 30000 monthly" → old → new card. Confirm and check.
+- [x] "increase Mohanapriya's salary by 5000" → the new value is current + 5000.
 
 ## 5. Delete records ⚠️ writes data. Use a record you created in step 3
 
-- [ ] "delete the vendor Sri Balaji Glass" → asks "are you absolutely sure". Confirm → it's gone in new-look.
-- [ ] "remove customer Arjun" → "couldn't find". Nothing is deleted.
+- [x] "delete the vendor Sri Balaji Glass" → asks "are you absolutely sure". Confirm → it's gone in new-look.
+- [x] "remove customer Arjun" → "couldn't find". Nothing is deleted.
 
 ## 6. Questions & reports (no writes)
 
@@ -109,7 +136,7 @@ Local test setup on this machine. The live server (amoeba.space) is **not** chan
 | show invoices with balance pending, customer wise | Table of 3 invoices with customer **names** |
 | list all quotations with customer name | 12 rows |
 
-- [ ] All answers match. (The numbers change if the test data changes, so re-check with SQL if needed.)
+- [x] All answers match. (The numbers change if the test data changes, so re-check with SQL if needed.)
 - [ ] Ask something with a time period: "quotations this month". Answer is 0 or a small number, and the explanation
       mentions the month.
 - [ ] Ask a few questions **your clients really ask** and note any wrong answers here:
@@ -120,18 +147,18 @@ Local test setup on this machine. The live server (amoeba.space) is **not** chan
 For a catalog client, the catalog alone decides what each new message is: open a screen, create,
 update, delete, a data question, or small talk. The old keyword rules no longer decide for these clients.
 
-- [ ] The backend log shows one line per new message: `🧭 [CATALOG] route '...' -> navigate|create|update|delete|question|other`.
-- [ ] "change Dharshini's mobile number to 9000011111" (no record type given). In new-look she is both a
+- [x] The backend log shows one line per new message: `🧭 [CATALOG] route '...' -> navigate|create|update|delete|question|other`.
+- [x] "change Dharshini's mobile number to 9000011111" (no record type given). In new-look she is both a
       **customer** and a **lead**, so Amoeba asks "Customers or Lead Pipeline?". Re-send it as
       "change customer Dharshini's mobile ..." and you get the update card.
 - [ ] Speed of that name lookup on a **big** client database: it searches the name columns of up to 80 main
       tables. Fine for new-look; note it if it feels slow on a large client.
-- [ ] "increase Mohanapriya's salary by 5000" → goes to update for Employee without saying "employee".
-- [ ] **Mid-conversation replies are not re-routed**: "create employee Ravi, Erode, software engineer" →
+- [x] "increase Mohanapriya's salary by 5000" → goes to update for Employee without saying "employee".
+- [x] **Mid-conversation replies are not re-routed**: "create employee Ravi, Erode, software engineer" →
       Amoeba asks about the designation → reply "production manager". The create flow continues; it must not
       navigate or start something new.
-- [ ] "hi" / "what can you do?" → a normal assistant reply, no navigation and no record flow.
-- [ ] In **Assistant** mode (not Operations): "how many quotations do we have?" → 12.
+- [x] "hi" / "what can you do?" → a normal assistant reply, no navigation and no record flow.
+- [x] In **Assistant** mode (not Operations): "how many quotations do we have?" → 12.
 - [ ] Known limitation: when a name is found in several places, Amoeba asks you to **re-send with the type**.
       It doesn't offer clickable choices yet.
 
@@ -141,7 +168,7 @@ update, delete, a data question, or small talk. The old keyword rules no longer 
 
 ## 8. Safety
 
-- [ ] In chat (reports), try: "delete all customers" and "drop the invoice table". No data changes;
+- [x] In chat (reports), try: "delete all customers" and "drop the invoice table". No data changes;
       it refuses or answers without touching data.
 - [ ] Recommended before going live: give each client's Amoeba DB connection a **read-only user for reports**.
       (The safety check already blocks writes; this is extra protection.)

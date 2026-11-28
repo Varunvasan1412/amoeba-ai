@@ -295,8 +295,19 @@ async def find_records(session: AsyncSession, client_id: int, table: str, record
     llm = llm or await _brain(session, client_id)
     prompt = _FIND_PROMPT.format(action=action, record=record_name, table=table, dialect="MySQL" if db.mysql else "PostgreSQL")
     plan = await _ask_json(llm, prompt, {"message": text, "tables": schema, "links": ctx_links})
-    if not plan or not plan.get("sql"):
+    if plan is None:
         return None
+    if not plan.get("sql"):
+        if action != "update":
+            return []  # never offer a list of records to DELETE when the user didn't say which one
+        # "edit qt slip": no particular record named -> offer the newest records of that table to pick from
+        cols = [c.split(" ")[0] for c in schema[table]]
+        show = [c for c in cols if re.search(r"(name|number|code|no)$", c, re.I) and not c.endswith("_id")][:3]
+        if "id" not in cols or not all(_IDENT.match(c) for c in show):
+            return None
+        sel = ", ".join(["`id`"] + [f"`{c}`" for c in show])
+        rows = [{k: _plain(v) for k, v in r.items()} for r in await db.fetch(f"SELECT {sel} FROM `{table}` ORDER BY `id` DESC LIMIT 10")]
+        return list({str(r["id"]): r for r in rows}.values())
     try:
         safe = check_sql(plan["sql"], set(schema), dialect)
         safe = re.sub(r"LIMIT\s+\d+\s*$", "LIMIT 10", safe, flags=re.I)
@@ -380,9 +391,10 @@ async def prepare_update(session: AsyncSession, client_id: int, table: str, reco
             continue  # no actual change
         fields[col] = new_id
         display[label] = {"old": old_shown, "new": new_shown}
-    if not fields and not questions:
+    nothing_requested = not said
+    if not fields and not questions and not nothing_requested:
         questions.append("I couldn't tell what to change. Which field should get which new value?")
-    return {"fields": fields, "display": display, "questions": questions}
+    return {"fields": fields, "display": display, "questions": questions, "nothing_requested": nothing_requested}
 
 
 def record_label(record_name: str, row: Dict[str, Any]) -> str:
@@ -439,3 +451,98 @@ async def which_tables_have(session: AsyncSession, client_id: int, text: str, ll
         if rows:
             hits.append({"table": t, "screen": e, "label": rows[0]["label"]})
     return {"search": search, "hits": hits}
+
+
+# ------------------------------------------------------------------ edit form ("edit QT-10" with no change named)
+_AUDIT = re.compile(r"(^|_)(created|modified|updated|deleted)(_|$)|_by$|^log_status$|password|token|latitude|longitude", re.I)
+_NUM = {"int", "bigint", "smallint", "tinyint", "mediumint", "decimal", "float", "double", "numeric", "real", "integer"}
+_DATE = {"date", "datetime", "timestamp"}
+
+
+async def build_edit_form(session: AsyncSession, client_id: int, table: str, record: Dict[str, Any],
+                          record_name: str, max_fields: int = 25) -> Dict[str, Any]:
+    """A pre-filled edit form for the widget's DynamicForm: dropdowns come from verified links / fixed choices."""
+    db = await client_db(session, client_id)
+    cols = await db.columns(table)
+    links = {l.column: l for l in (await session.execute(select(CatalogLink).where(
+        CatalogLink.client_id == client_id, CatalogLink.child_table == table, CatalogLink.status != "rejected"))).scalars()}
+    fields = []
+    for c in cols:
+        name, typ = c["name"], str(c["type"]).lower()
+        if name.lower() in SYSTEM_COLUMNS or _AUDIT.search(name) or "auto_increment" in str(c.get("extra") or ""):
+            continue
+        val = record.get(name)
+        link = links.get(name)
+        has_value = val not in (None, "", 0, "0", 0.0)
+        if not has_value and not link:
+            continue  # keep the form short: empty plain fields are rarely what the user wants to edit
+        f = {"field": name, "label": _label(name), "initial_value": val}
+        if link and link.choices:
+            f["type"] = "dropdown"
+            f["options"] = [{"value": k, "label": v} for k, v in link.choices.items()]
+        elif link and link.parent_table and all(_IDENT.match(x or "") for x in (link.parent_table, link.parent_key or "id", link.display_column or "name")):
+            try:
+                rows = await db.fetch(f"SELECT `{link.parent_key or 'id'}` AS v, `{link.display_column or 'name'}` AS l "
+                                      f"FROM `{link.parent_table}` ORDER BY `{link.display_column or 'name'}` LIMIT 300")
+                seen, opts = set(), []
+                for r in rows:
+                    if str(r["v"]) not in seen and r["l"] not in (None, ""):
+                        seen.add(str(r["v"]))
+                        opts.append({"value": r["v"], "label": str(r["l"])})
+                f["type"], f["options"] = "dropdown", opts
+            except Exception:
+                f["type"] = "number"
+        elif typ in _DATE:
+            f["type"] = "date"
+            f["initial_value"] = str(val)[:10] if val else None
+        elif typ in _NUM:
+            f["type"] = "number"
+        elif typ in ("text", "mediumtext", "longtext"):
+            f["type"] = "textarea"
+        else:
+            f["type"] = "text"
+        fields.append(f)
+        if len(fields) >= max_fields:
+            break
+    return {"table_name": table, "label": f"Edit {record_name}", "display_title": f"Edit {record_name}", "fields": fields}
+
+
+async def describe_changes(session: AsyncSession, client_id: int, table: str, record: Dict[str, Any],
+                           submitted: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep only fields whose value really changed; show old -> new by name (City: Erode -> Chennai)."""
+    db = await client_db(session, client_id)
+    links = {l.column: l for l in (await session.execute(select(CatalogLink).where(
+        CatalogLink.client_id == client_id, CatalogLink.child_table == table, CatalogLink.status != "rejected"))).scalars()}
+    changed, display = {}, {}
+
+    def same(a, b):
+        if a in (None, "") and b in (None, ""):
+            return True
+        sa, sb = str(a), str(b)
+        # the form shows dates as YYYY-MM-DD; a datetime column holding that day is unchanged
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", sb) and re.match(r"\d{4}-\d{2}-\d{2}[T ]", sa):
+            return sa[:10] == sb
+        try:
+            return float(a) == float(b)
+        except (TypeError, ValueError):
+            return str(a).strip() == str(b).strip()
+
+    for col, new in submitted.items():
+        if col not in record or same(record.get(col), new):
+            continue
+        changed[col] = new
+        old_shown, new_shown = record.get(col), new
+        link = links.get(col)
+        if link and (link.parent_table or link.choices):
+            for which in ("old", "new"):
+                v = record.get(col) if which == "old" else new
+                if v in (None, "", 0, "0"):
+                    continue
+                hit = await lookup(db, link, v)
+                if "id" in hit:
+                    if which == "old":
+                        old_shown = hit["label"]
+                    else:
+                        new_shown = hit["label"]
+        display[_label(col)] = {"old": old_shown, "new": new_shown}
+    return {"fields": changed, "display": display}
