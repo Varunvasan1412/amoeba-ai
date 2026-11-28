@@ -154,7 +154,9 @@ async def execute_fastpath(user_input: str, context: dict = {}, db_session: Asyn
     # ----------------------------
     # 0.5. PRE-CHECK: NEW NAVIGATION INTENT INTERRUPT
     # ----------------------------
-    is_new_nav = is_navigation_intent(user_input)
+    # For clients with an entity catalog, the catalog already decided whether this is navigation;
+    # the keyword guess below must not override it.
+    is_new_nav = is_navigation_intent(user_input) and not context.get("catalog_decided_navigation")
 
     # ----------------------------
     # 1. CHECK EXISTING DB STATE FOR AMBIGUITY/PENDING

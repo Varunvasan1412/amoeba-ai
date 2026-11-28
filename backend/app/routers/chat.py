@@ -1322,8 +1322,19 @@ async def websocket_endpoint(
                                 #    Runs only for clients that have a catalog; otherwise falls through unchanged.
                                 from app.services import catalog_service
                                 cat_client = int(client_context_id) if str(client_context_id).isdigit() else None
-                                if cat_client and await catalog_service.has_catalog(local_session, cat_client):
-                                    nav = await catalog_service.resolve_navigation(local_session, cat_client, user_text)
+                                catalog_on = bool(cat_client and await catalog_service.has_catalog(local_session, cat_client))
+                                cat_route = None
+                                from app.services.conversation_service import get_active_conversation as _active_conv
+                                if catalog_on:
+                                    # A reply inside an ongoing flow ("production manager", "skip department") continues
+                                    # that flow; only fresh messages are routed.
+                                    if not await _active_conv(local_session, cat_client, s_id):
+                                        cat_route = await catalog_service.route_message(local_session, cat_client, user_text)
+                                        if cat_route:
+                                            r_ent = cat_route.get("entity")
+                                            print(f"🧭 [CATALOG] route '{user_text[:60]}' -> {cat_route['action']} "
+                                                  f"{(r_ent.name + ' (' + str(r_ent.primary_table) + ')') if r_ent else ''}", flush=True)
+                                    nav = cat_route if cat_route and cat_route["action"] == "navigate" else None
                                     if nav:
                                         ent = nav["entity"]
                                         cat_text = f"Opening {ent.name}..."
@@ -1338,7 +1349,8 @@ async def websocket_endpoint(
 
                                 # 1. FastPath Navigation (GLOBAL FOR ALL MODES)
                                 from app.services.fastpath_service import execute_fastpath
-                                fast_text, fast_actions = await execute_fastpath(user_text, {"client_id": client_context_id, "session_id": s_id, "mode": mode}, db_session=local_session)
+                                fast_text, fast_actions = await execute_fastpath(user_text, {"client_id": client_context_id, "session_id": s_id, "mode": mode,
+                                                                                             "catalog_decided_navigation": catalog_on}, db_session=local_session)
                                 
                                 if fast_text:
                                     ai_msg = ChatMessage(role="ai", content=fast_text, actions=fast_actions, client_id=client_id, session_id=s_id)
@@ -1355,17 +1367,51 @@ async def websocket_endpoint(
                                     from app.services.intent_service import resolve_crud_intent
                                     from app.services.conversation_service import process_conversation
                                     
-                                    crud_intent = await resolve_crud_intent(user_text, int(client_id), local_session, history=formatted_history, mode=mode)
-
-                                    # Entity catalog decides WHICH record type to create (the user's words -> the real table).
-                                    if crud_intent and crud_intent.get("intent") == "create" and cat_client \
-                                            and await catalog_service.has_catalog(local_session, cat_client):
-                                        from app.services.catalog_crud import resolve_create_target
-                                        target = await resolve_create_target(local_session, cat_client, user_text)
-                                        if target:
-                                            print(f"🧭 [CATALOG] create '{user_text[:60]}' -> {target.primary_table} ({target.name})", flush=True)
-                                            crud_intent.update({"entity": target.primary_table, "label": target.name,
-                                                                "status": "resolved", "module": None})
+                                    if cat_route and cat_route["action"] in ("update", "delete") and not cat_route.get("entity"):
+                                        # "change Dharshini's mobile": the type isn't named, so look the record up in the data.
+                                        from app.services.catalog_crud import which_tables_have
+                                        found = await which_tables_have(local_session, cat_client, user_text)
+                                        hits = found["hits"]
+                                        if len(hits) == 1:
+                                            cat_route["entity"] = hits[0]["screen"]
+                                            print(f"🧭 [CATALOG] '{found['search']}' found only in {hits[0]['table']}", flush=True)
+                                        else:
+                                            who = found["search"] or "that record"
+                                            if hits:
+                                                kinds = " or the ".join(f"**{h['screen'].name}** ({h['label']})" for h in hits[:4])
+                                                ask = f"I found \"{who}\" in more than one place. Do you mean the {kinds}? Please say it again with the type, e.g. \"{cat_route['action']} {hits[0]['screen'].name.lower()} {who} ...\"."
+                                            else:
+                                                ask = f"I couldn't find \"{who}\". Which kind of record is it (for example customer, employee or vendor)?"
+                                            ai_msg = ChatMessage(role="ai", content=ask, actions=[], client_id=client_id, session_id=s_id)
+                                            local_session.add(ai_msg)
+                                            await local_session.commit()
+                                            await websocket.send_json({"text": ask, "actions": [], "type": "chat_response"})
+                                            await websocket.send_json({"type": "done", "session_id": s_id})
+                                            return
+                                    if cat_route and cat_route["action"] in ("create", "update", "delete") and cat_route.get("entity"):
+                                        # Catalog clients: the catalog router already decided what and which table.
+                                        r_ent = cat_route["entity"]
+                                        crud_intent = {"intent": cat_route["action"], "entity": r_ent.primary_table, "label": r_ent.name,
+                                                       "status": "resolved", "module": None}
+                                    elif cat_route and cat_route["action"] == "question":
+                                        r_ent = cat_route.get("entity")
+                                        await execute_read_pipeline(r_ent.primary_table if r_ent else "", r_ent.name if r_ent else "", user_text,
+                                                                    int(client_id), s_id, local_session, websocket)
+                                        return
+                                    elif cat_route and cat_route["action"] == "other":
+                                        crud_intent = None  # small talk / help: straight to the assistant LLM below
+                                    else:
+                                        # No catalog, a flow in progress, or the router couldn't decide: legacy intent rules.
+                                        crud_intent = await resolve_crud_intent(user_text, int(client_id), local_session, history=formatted_history, mode=mode)
+                                        if crud_intent and crud_intent.get("intent") in ("create", "update", "delete", "read") \
+                                                and catalog_on and not await _active_conv(local_session, cat_client, s_id):
+                                            from app.services.catalog_crud import resolve_record_target
+                                            action = crud_intent["intent"]
+                                            target = await resolve_record_target(local_session, cat_client, user_text, action)
+                                            if target:
+                                                print(f"🧭 [CATALOG] {action} '{user_text[:60]}' -> {target.primary_table} ({target.name})", flush=True)
+                                                crud_intent.update({"entity": target.primary_table, "label": target.name,
+                                                                    "status": "resolved", "module": None})
 
                                     # Handle Tab Disambiguation Intent directly
                                     if crud_intent and crud_intent.get("intent") == "tab_disambiguation":
@@ -1558,6 +1604,12 @@ async def websocket_endpoint(
                                     # Mode: Assistant
                                     # Suppression: log_audit(client_id, "CHAT_MODE_ASSISTANT", ...)
                                     
+                                    if cat_route and cat_route["action"] == "question":
+                                        r_ent = cat_route.get("entity")
+                                        await execute_read_pipeline(r_ent.primary_table if r_ent else "", r_ent.name if r_ent else "", user_text,
+                                                                    int(client_id), s_id, local_session, websocket)
+                                        return
+
                                     # Guard against accidental CRUD in Assistant (CONTEXT AWARE)
                                     from app.services.intent_service import resolve_crud_intent
                                     crud_intent = await resolve_crud_intent(user_text, int(client_id), local_session, history=formatted_history[-4:], mode=mode) 

@@ -240,3 +240,60 @@ def test_update_delete():
     assert sorted(r["id"] for r in several) == [2, 5]          # "Dhan" -> Dhanushka and Dhanasri: user must pick
     assert [r["id"] for r in vendor] == [1]
     assert none == []                                          # no such customer: say so, never guess
+
+
+# ---------------------------------------------------------------- one router for every message (catalog clients)
+ROUTER_CASES = [
+    ("go to quotation page", "navigate", "enquiry_header"),
+    ("create a customer named Ravi from Erode", "create", "customer"),
+    ("add employee Priya, Coimbatore, production manager", "create", "employee"),
+    ("change Dharshini's mobile number to 9000011111", "update", None),   # type not named: found in data below
+    ("increase Mohanapriya's salary by 5000", "update", "employee"),
+    ("delete the vendor Ramakrishnan", "delete", "vendor"),
+    ("how many quotations do we have?", "question", None),
+    ("which customer has the most quotations?", "question", None),
+    ("total invoice value this month", "question", None),
+    ("hi there", "other", None),
+    ("what can you do?", "other", None),
+]
+
+
+def test_router():
+    llm = make_openai_chat(os.getenv("CATALOG_TEST_MODEL", "gpt-5.6-luna"), 0)
+
+    async def run():
+        engine, maker, _ = await make_db()
+        out = []
+        async with maker() as s:
+            for text, want_action, want_table in ROUTER_CASES:
+                r = await catalog_service.route_message(s, 1, text, llm=llm)
+                action = r["action"] if r else "other"          # no shortlist at all = nothing to do with the app
+                table = r["entity"].primary_table if r and r.get("entity") else None
+                out.append((text, want_action, want_table, action, table))
+        await engine.dispose()
+        return out
+
+    from app.services import catalog_crud
+    db = catalog_crud.ClientDB(NEWLOOK_DB)
+
+    async def fake_db(session, cid):
+        return db
+    catalog_crud.client_db = fake_db
+
+    async def lookup():
+        engine, maker, _ = await make_db()
+        async with maker() as s:
+            r = await catalog_crud.which_tables_have(s, 1, "change Dharshini's mobile number to 9000011111", llm=llm)
+        await engine.dispose()
+        return r
+    found = asyncio.run(lookup())
+    print("which_tables_have:", found["search"], [h["table"] for h in found["hits"]])
+    assert "customer" in [h["table"] for h in found["hits"]], found   # in new-look she is also a CRM lead -> Amoeba asks which
+
+    wrong = []
+    for text, wa, wt, a, t in asyncio.run(run()):
+        ok = a == wa and (wt is None or t == wt)
+        print(f"{'OK ' if ok else 'BAD'} {text!r:55} want={wa}/{wt} got={a}/{t}")
+        if not ok:
+            wrong.append(text)
+    assert not wrong, wrong

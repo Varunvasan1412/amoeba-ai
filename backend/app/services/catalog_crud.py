@@ -76,25 +76,38 @@ async def client_db(session: AsyncSession, client_id: int) -> Optional[ClientDB]
 
 
 # ------------------------------------------------------------------ 1. which record type
-_TARGET_PROMPT = """A user of a business app wants to add a new record. Which kind of record?
+_TARGET_PROMPT = """A user of a business app wants to {doing} {what}. Which kind of record is it about?
 Pick only from the candidate screens given; match on meaning (users use everyday words and abbreviations).
-Return JSON: {"screen_id": <id or null>}"""
+Return JSON: {{"screen_id": <id or null>}}"""
+
+_DOING = {"create": ("add", "a new record"), "update": ("change", "an existing record"),
+          "delete": ("delete", "an existing record"), "read": ("look at", "records")}
 
 
-async def resolve_create_target(session: AsyncSession, client_id: int, text: str, llm=None) -> Optional[CatalogEntity]:
+async def resolve_record_target(session: AsyncSession, client_id: int, text: str, action: str = "create",
+                                llm=None) -> Optional[CatalogEntity]:
+    """Which screen (and so which table) a create/update/delete/read request is about, from the catalog."""
     cands = [e for e in await catalog_service.shortlist(session, client_id, text, k=10)
              if e.primary_table and e.kind != "report"]
     if not cands:
         return None
     llm = llm or await _brain(session, client_id)
+    doing, what = _DOING.get(action, _DOING["read"])
     menu = [{"screen_id": e.id, "name": e.name, "kind": e.kind, "also_called": (e.synonyms or [])[:8], "what": e.description} for e in cands]
-    d = await _ask_json(llm, _TARGET_PROMPT, {"message": text, "candidates": menu})
+    d = await _ask_json(llm, _TARGET_PROMPT.format(doing=doing, what=what), {"message": text, "candidates": menu})
     sid = str((d or {}).get("screen_id") or "")
     chosen = next((e for e in cands if str(e.id) == sid), None)
-    if chosen and chosen.kind != "form":  # prefer the add-new form's entry (same table)
-        form = next((e for e in cands if e.kind == "form" and e.primary_table == chosen.primary_table), None)
-        chosen = form or chosen
+    if chosen is None:
+        return None
+    if action == "create" and chosen.kind != "form":  # creating: prefer the add-new form's entry (same table)
+        chosen = next((e for e in cands if e.kind == "form" and e.primary_table == chosen.primary_table), chosen)
+    elif action != "create" and chosen.kind == "form":  # otherwise the list screen
+        chosen = next((e for e in cands if e.kind != "form" and e.primary_table == chosen.primary_table), chosen)
     return chosen
+
+
+async def resolve_create_target(session: AsyncSession, client_id: int, text: str, llm=None) -> Optional[CatalogEntity]:
+    return await resolve_record_target(session, client_id, text, "create", llm=llm)
 
 
 # ------------------------------------------------------------------ 2. values as the user said them
@@ -383,3 +396,43 @@ def record_label(record_name: str, row: Dict[str, Any]) -> str:
             parts.append(v)
     parts = parts[:3]
     return f"{record_name} (" + " | ".join(parts) + ")" if parts else f"{record_name} #{row.get('id')}"
+
+
+# ------------------------------------------------------------------ "change Dharshini's mobile": which table is Dharshini in?
+_WHO_PROMPT = """The user refers to one existing record in a business app. Return the words that identify that record
+(a name, a number, a code), not the change requested. Return JSON: {"search": "..."} or {"search": null}."""
+
+
+async def which_tables_have(session: AsyncSession, client_id: int, text: str, llm=None) -> Dict[str, Any]:
+    """Look the named record up in the main tables of the catalog.
+    Returns {"search": str|None, "hits": [{"table", "screen", "label"}]} (searches up to 40 main tables)."""
+    db = await client_db(session, client_id)
+    llm = llm or await _brain(session, client_id)
+    who = await _ask_json(llm, _WHO_PROMPT, {"message": text})
+    search = (who or {}).get("search")
+    if db is None or not search or len(str(search).strip()) < 2:
+        return {"search": search, "hits": []}
+    search = str(search).strip()
+    screens = (await session.execute(select(CatalogEntity).where(
+        CatalogEntity.client_id == client_id, CatalogEntity.status != "rejected",
+        CatalogEntity.kind.in_(["master", "transaction"])))).scalars().all()
+    seen, hits = set(), []
+    for e in screens:
+        t = e.primary_table
+        if not t or t in seen or not _IDENT.match(t):
+            continue
+        seen.add(t)
+        if len(seen) > 40:
+            break
+        cols = [c["name"] for c in await db.columns(t)
+                if "name" in c["name"].lower() and not c["name"].lower().endswith("_id") and c["type"] in ("varchar", "char", "text")]
+        if not cols:
+            continue
+        where = " OR ".join(f"LOWER(`{c}`) LIKE LOWER(%s)" for c in cols[:3])
+        try:
+            rows = await db.fetch(f"SELECT `{cols[0]}` AS label FROM `{t}` WHERE {where} LIMIT 2", tuple(f"%{search}%" for _ in cols[:3]))
+        except Exception:
+            continue
+        if rows:
+            hits.append({"table": t, "screen": e, "label": rows[0]["label"]})
+    return {"search": search, "hits": hits}

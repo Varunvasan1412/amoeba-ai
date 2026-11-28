@@ -156,20 +156,28 @@ async def has_catalog(session: AsyncSession, client_id: int) -> bool:
     return row is not None
 
 
-_DECIDE_PROMPT = """You route messages in a business app's assistant.
-Decide if the user's message asks to OPEN / GO TO / SHOW a screen of the app, and if so which one.
+_DECIDE_PROMPT = """You route messages in a business app's assistant: decide what the user wants and which screen it is about.
 Pick only from the candidate screens given. Users use everyday words, abbreviations and typos;
 match on meaning, not on exact words.
 
-Return JSON: {"gives_record_details": true|false, "asks_question_about_data": true|false,
-               "navigate": true|false, "screen_id": <id or null>, "create": true|false}
-- gives_record_details: the message contains values for a record (names, places, amounts, dates to save),
-  e.g. "create a customer named Ravi from Erode". Such messages are handled elsewhere, not by opening a screen.
-- asks_question_about_data: the message asks for numbers or records ("how many", "total", "which", "list ... where").
-- navigate: true only if the user wants a screen opened and both fields above are false.
+Return JSON: {"record_action": "create"|"update"|"delete"|null, "gives_record_details": true|false,
+              "asks_question_about_data": true|false, "navigate": true|false,
+              "screen_id": <id or null>, "create": true|false}
+- record_action: "create" to add a new record, "update" to change an existing one, "delete" to remove one,
+  e.g. "create a customer named Ravi from Erode", "change Priya's salary to 30000", "delete vendor ABC".
+  null otherwise. Opening an empty form ("open new quotation form") is navigation, not a record action.
+- gives_record_details: the message contains values for a record (names, places, amounts, dates to save).
+- asks_question_about_data: the message asks for numbers or for records matching conditions ("how many",
+  "total", "which customer", "quotations created by Ravi last week", "list ... where").
+  A bare "show / open / go to <screen>" with no condition, person, number or time period is NOT a question but
+  navigation, even when the screen's own name has words like "pending" or "completed" ("show pending DC",
+  "show me the quotations").
+- navigate: true only if the user wants a screen opened, and record_action is null and both fields above are false.
 - create: true only if they want the empty screen for adding a new record ("open new quotation form",
   "I want to add an employee"); false for "open quotes", "go to employees".
-- screen_id: a candidate's screen_id, or null if none fits. Screens with kind "form" are add-new forms."""
+- screen_id: the candidate the message is about (for every kind of request), or null if none fits.
+  If the message only names a particular record (e.g. a person "change Dharshini's mobile") without saying what kind
+  of record it is, return null: it will be looked up in the data. Screens with kind "form" are add-new forms."""
 
 
 async def client_llm(session: AsyncSession, client_id: int):
@@ -196,8 +204,10 @@ async def _sibling(session: AsyncSession, client_id: int, e: CatalogEntity, want
     return rows[0] if rows else None
 
 
-async def resolve_navigation(session: AsyncSession, client_id: int, query: str, llm=None) -> Optional[Dict[str, Any]]:
-    """Return {"entity": CatalogEntity, "reason": str} when the message is a request to open a screen."""
+async def route_message(session: AsyncSession, client_id: int, query: str, llm=None) -> Optional[Dict[str, Any]]:
+    """One decision per message for catalog clients:
+    {"action": navigate|create|update|delete|question|other, "entity": CatalogEntity|None, "candidates": [...]}.
+    None if the catalog has nothing relevant or the model call failed (caller falls back to legacy)."""
     cands = await shortlist(session, client_id, query)
     if not cands:
         return None
@@ -212,23 +222,34 @@ async def resolve_navigation(session: AsyncSession, client_id: int, query: str, 
         txt = res.content if isinstance(res.content, str) else json.dumps(res.content)
         m = re.search(r"\{.*\}", txt, re.S)
         decision = json.loads(m.group(0)) if m else {}
-    except Exception as e:  # never block chat on the resolver
-        logger.warning(f"[CATALOG] resolver LLM failed: {e}")
-        return None
-    if decision.get("gives_record_details") or decision.get("asks_question_about_data"):
-        return None
-    if not decision.get("navigate") or decision.get("screen_id") is None:
+    except Exception as e:  # never block chat on the router
+        logger.warning(f"[CATALOG] router LLM failed: {e}")
         return None
     by_id = {e.id: e for e in cands}
-    sid = str(decision["screen_id"]).strip()
+    sid = str(decision.get("screen_id") or "").strip()
     chosen = by_id.get(int(sid)) if sid.isdigit() else None
-    if chosen is None:
-        return None
+    names = [e.name for e in cands]
+
+    rec = (decision.get("record_action") or "").lower()
+    if rec in ("create", "update", "delete"):
+        if chosen is not None and chosen.kind == "form" and rec != "create":
+            chosen = await _sibling(session, client_id, chosen, want_form=False) or chosen
+        return {"action": rec, "entity": chosen, "candidates": names}
+    if decision.get("asks_question_about_data"):
+        return {"action": "question", "entity": chosen, "candidates": names}
+    if decision.get("gives_record_details"):
+        return {"action": "create", "entity": chosen, "candidates": names}
+    if not decision.get("navigate") or chosen is None:
+        return {"action": "other", "entity": None, "candidates": names}
     # Rule, not model judgment: an add-new form opens only when the user asked to add something.
     if decision.get("create") and chosen.kind != "form":
-        form = await _sibling(session, client_id, chosen, want_form=True)
-        chosen = form or chosen
+        chosen = await _sibling(session, client_id, chosen, want_form=True) or chosen
     elif not decision.get("create") and chosen.kind == "form":
-        listing = await _sibling(session, client_id, chosen, want_form=False)
-        chosen = listing or chosen
-    return {"entity": chosen, "candidates": [e.name for e in cands]}
+        chosen = await _sibling(session, client_id, chosen, want_form=False) or chosen
+    return {"action": "navigate", "entity": chosen, "candidates": names}
+
+
+async def resolve_navigation(session: AsyncSession, client_id: int, query: str, llm=None) -> Optional[Dict[str, Any]]:
+    """{"entity": CatalogEntity, "candidates": [...]} when the message asks to open a screen, else None."""
+    r = await route_message(session, client_id, query, llm=llm)
+    return r if r and r["action"] == "navigate" else None
