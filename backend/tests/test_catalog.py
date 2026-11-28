@@ -1,0 +1,142 @@
+"""Entity catalog: import + navigation resolution, against the new-look trace output.
+
+Runs on an in-memory SQLite database (only the catalog tables) and calls the real
+configured OpenAI model for the decision step. Skips if the trace output or key is missing.
+
+  venv/Scripts/python -m pytest tests/test_catalog.py -q
+"""
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.orm import sessionmaker
+from sqlmodel import SQLModel, select
+
+from app.models.catalog import CatalogEntity, CatalogLink
+from app.services import catalog_service
+from app.services.llm_provider_factory import make_openai_chat
+
+OUT = Path(__file__).resolve().parents[2] / "scripts" / "trace_mapper" / "out"
+pytestmark = pytest.mark.skipif(not (OUT / "catalog_labeled.json").exists() or not os.getenv("OPENAI_API_KEY"),
+                                reason="needs trace_mapper output and OPENAI_API_KEY")
+BASE = "/new-look/public/"
+
+# (what a user types, url the assistant must open; None = must NOT navigate)
+CASES = [
+    ("go to quotation page", "quotation/quotationlist"),
+    ("open quotes", "quotation/quotationlist"),
+    ("take me to the QT list", "quotation/quotationlist"),
+    ("show pending DC", "sales/pending_delivery"),
+    ("open delivery challan", "sales/pending_delivery"),
+    ("go to cutting", "sales/cuttinglist"),
+    ("open job cards", "sales/jobcardlist"),
+    ("purchase orders page", "inventory/purchase_order"),
+    ("open goods receipt note", "inventory/grn"),
+    ("open staff list", "master/employee"),
+    ("i want to add a new employee", "master/employeecreate"),
+    ("open customer outstanding report", "report/outstanding"),
+    ("go to day book", "report/daybook"),
+    ("open quoatation", "quotation/quotationlist"),  # typo
+    ("how many quotations were created last week?", None),
+    ("create a customer named Ravi from Erode", None),
+    ("what is the weather today", None),
+]
+
+
+async def make_db():
+    """Fresh in-memory catalog DB loaded from the trace output (created inside the caller's event loop)."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(SQLModel.metadata.create_all, tables=[CatalogEntity.__table__, CatalogLink.__table__])
+    maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with maker() as s:
+        labeled = json.loads((OUT / "catalog_labeled.json").read_text(encoding="utf-8"))
+        relations = json.loads((OUT / "relations.json").read_text(encoding="utf-8"))
+        stats = await catalog_service.import_catalog(s, 1, labeled, relations, BASE)
+    return engine, maker, stats
+
+
+def test_import():
+    async def check():
+        engine, maker, stats = await make_db()
+        assert stats["screens_added"] > 50 and stats["links_added"] > 50
+        async with maker() as s:
+            q = (await s.execute(select(CatalogEntity).where(CatalogEntity.url == BASE + "quotation/quotationlist"))).scalars().one()
+            assert q.primary_table == "enquiry_header"
+            link = (await s.execute(select(CatalogLink).where(CatalogLink.child_table == "employee", CatalogLink.column == "city_id"))).scalars().one()
+            assert link.parent_table == "city"
+            # re-import must not overwrite an admin's edit
+            q.name, q.source = "Quotes (edited)", "manual"
+            s.add(q)
+            await s.commit()
+            labeled = json.loads((OUT / "catalog_labeled.json").read_text(encoding="utf-8"))
+            await catalog_service.import_catalog(s, 1, labeled, None, BASE)
+            await s.refresh(q)
+            assert q.name == "Quotes (edited)"
+        await engine.dispose()
+    asyncio.run(check())
+
+
+def test_navigation():
+    llm = make_openai_chat(os.getenv("CATALOG_TEST_MODEL", "gpt-5.6-luna"), 0)
+
+    async def run():
+        engine, maker, _ = await make_db()
+        results = []
+        async with maker() as s:
+            for text, want in CASES:
+                res = await catalog_service.resolve_navigation(s, 1, text, llm=llm)
+                got = res["entity"].url[len(BASE):] if res else None
+                results.append((text, want, got))
+        await engine.dispose()
+        return results
+
+    results = asyncio.run(run())
+    for text, want, got in results:
+        print(f"{'OK ' if want == got else 'BAD'} {text!r:50} want={want} got={got}")
+    wrong = [(t, w, g) for t, w, g in results if w != g]
+    assert not wrong, f"{len(wrong)} wrong: {wrong}"
+
+
+# ---------------------------------------------------------------- record creation (needs the local new-look MySQL)
+NEWLOOK_DB = os.getenv("CATALOG_TEST_DB", "mysql+aiomysql://root@127.0.0.1:3306/u161593822_upvc_master")
+
+
+def test_create_values():
+    from app.services import catalog_crud
+    db = catalog_crud.ClientDB(NEWLOOK_DB)
+    try:
+        asyncio.run(db.fetch("SELECT 1"))
+    except Exception:
+        pytest.skip("new-look MySQL not reachable")
+
+    async def fake_db(session, cid):
+        return db
+    catalog_crud.client_db = fake_db
+    llm = make_openai_chat(os.getenv("CATALOG_TEST_MODEL", "gpt-5.6-luna"), 0)
+
+    async def run():
+        engine, maker, _ = await make_db()
+        async with maker() as s:
+            text = ("add employee Priya, Coimbatore, production manager, manufacturing department, "
+                    "full-time employee, monthly salary 25000, female, mobile 9876543210")
+            target = await catalog_crud.resolve_create_target(s, 1, text, llm=llm)
+            assert target and target.primary_table == "employee"
+            full = await catalog_crud.prepare_create(s, 1, "employee", "Employee", text, llm=llm)
+            # unknown designation must be asked back, never guessed
+            ravi = await catalog_crud.prepare_create(s, 1, "employee", "Employee",
+                                                     "create employee Ravi, Erode, software engineer", llm=llm)
+        await engine.dispose()
+        return full, ravi
+
+    full, ravi = asyncio.run(run())
+    f = full["fields"]
+    assert f["name"] == "Priya" and f["salary_type"] == "1" and not full["questions"]
+    assert full["display"]["City"] == "Coimbatore" and full["display"]["Department"] == "Manufacturing"
+    assert full["display"]["Designation"] == "Production manager"
+    assert isinstance(f["city_id"], int) and isinstance(f["designation_id"], int)
+    assert ravi["fields"]["name"] == "Ravi" and ravi["display"].get("City") == "Erode"
+    assert any("software engineer" in q for q in ravi["questions"])
