@@ -9,6 +9,22 @@ from app.models.ai_settings import AISettings
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+def make_openai_chat(model: Optional[str], temperature: float = 0.0, api_key: Optional[str] = None, **kwargs) -> ChatOpenAI:
+    """Build a ChatOpenAI client that works for every OpenAI model, including GPT-5.x (e.g. gpt-5.6-luna).
+
+    GPT-5.x models reject a custom temperature and reject tool calls on /v1/chat/completions
+    unless reasoning_effort is "none". Setting it keeps temperature=0 and tool calling working,
+    so these models are used as configured instead of being swapped for an older one.
+    """
+    name = (model or "").strip()
+    if not name or name == "default" or not name.startswith("gpt-"):
+        print(f"⚠️ [LLM] Model '{model}' is not an OpenAI chat model name; using gpt-4o-mini", flush=True)
+        name = "gpt-4o-mini"
+    if name.startswith("gpt-5"):
+        kwargs.setdefault("reasoning_effort", "none")
+    return ChatOpenAI(model=name, api_key=api_key or settings.OPENAI_API_KEY, temperature=temperature, **kwargs)
+
+
 class BaseLLMProvider(ABC):
     @abstractmethod
     async def generate_response(self, prompt: str, system_prompt: str = "You are a helpful assistant.", history: List[Dict[str, str]] = []) -> str:
@@ -38,11 +54,7 @@ class GeminiProvider(BaseLLMProvider):
 
 class OpenAIProvider(BaseLLMProvider):
     def __init__(self, model: str, temperature: float):
-        self.llm = ChatOpenAI(
-            model=model,
-            api_key=settings.OPENAI_API_KEY,
-            temperature=temperature
-        )
+        self.llm = make_openai_chat(model, temperature)
     async def generate_response(self, prompt: str, system_prompt: str, history: List[Dict[str, str]] = []) -> str:
         messages = [SystemMessage(content=system_prompt)]
         for h in history:

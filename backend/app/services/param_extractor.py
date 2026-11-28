@@ -210,14 +210,14 @@ JSON OUTPUT SCHEMA:
 
     # Try LLM extraction first
     try:
-        from langchain_openai import ChatOpenAI
         from langchain_core.messages import SystemMessage, HumanMessage
+        from app.models.ai_settings import AISettings
+        from app.services.llm_provider_factory import make_openai_chat
 
-        llm = ChatOpenAI(
-            model="gpt-4o-mini",
-            api_key=openai_key,
-            temperature=0  # Deterministic extraction
-        )
+        # Use the client's configured OpenAI model; other providers (or no config) keep the cheap default.
+        ai_cfg = (await session.execute(select(AISettings).where(AISettings.client_id == client_id))).scalars().first()
+        model = ai_cfg.model if ai_cfg and (ai_cfg.provider or "").lower() in ("openai", "gpt4") else "gpt-4o-mini"
+        llm = make_openai_chat(model, 0, api_key=openai_key)  # temperature 0: deterministic extraction
 
         # Add current date context to user query
         from datetime import datetime

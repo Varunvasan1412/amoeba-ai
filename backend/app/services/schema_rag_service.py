@@ -325,12 +325,11 @@ async def query_legacy_db_with_schema(user_query: str, target_table: str, client
     from app.core.config import settings
     
     # Check client's configured model or default to gpt-4o-mini for fast high-volume queries
+    from app.services.llm_provider_factory import make_openai_chat
     target_model = getattr(client_config, "llm_model", None) or "gpt-4o-mini"
-    if target_model in ["gpt-5.6-luna", "gpt-6-luna", "default", ""] or not target_model.startswith("gpt-"):
-        target_model = "gpt-4o-mini"
-        
     openai_key = os.getenv("OPENAI_API_KEY") or getattr(settings, "OPENAI_API_KEY", None)
-    llm = ChatOpenAI(model=target_model, api_key=openai_key, temperature=0)
+    llm = make_openai_chat(target_model, 0, api_key=openai_key)
+    target_model = llm.model_name
     
     system_prompt = f"""You are an expert SQL Data Analyst for a MySQL/MariaDB database.
     Your job is to convert the user's natural language question into a VALID, READ-ONLY raw SQL query.

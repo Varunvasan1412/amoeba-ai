@@ -347,15 +347,8 @@ async def get_brain(client_id: int = None, session: AsyncSession = None, model_o
                 )
         elif provider == "OPENAI" or provider == "GPT4":
             if settings.OPENAI_API_KEY:
-                # Map fictional, legacy, or default models to valid OpenAI models
-                valid_model = model_name or "gpt-4o-mini"
-                if valid_model in ["gpt-5.6-luna", "default", ""] or not valid_model.startswith("gpt-"):
-                    valid_model = "gpt-4o-mini"
-                llm = ChatOpenAI(
-                    model=valid_model,
-                    api_key=settings.OPENAI_API_KEY,
-                    temperature=temperature
-                )
+                from app.services.llm_provider_factory import make_openai_chat
+                llm = make_openai_chat(model_name, temperature)
         elif provider == "OLLAMA":
             import httpx
             urls = [settings.get_ollama_url(), "http://localhost:11434", "http://127.0.0.1:11434"]
