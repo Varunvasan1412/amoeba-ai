@@ -17,13 +17,16 @@ Local test setup on this machine. The live server (amoeba.space) is **not** chan
       new-look's `footer.php` (`localhost:5173/widget-loader.js`), so the chat bubble inside new-look talks to this
       local Amoeba. A backup from before this change is at `backend/amoeba.db.bak-before-catalog-setup`.
 - [x] The client's database is the new-look MySQL (`u161593822_upvc_master`). AI is **OpenAI / gpt-5.6-luna**.
-- [x] Catalog imported (121 screens, 315 links) with base path `/NewLook_v3/public/`, and all high-confidence
-      screens approved.
+- [x] Catalog imported (121 screens, 315 links) with base path `/` (new-look runs at the root of
+      http://localhost:8080/), and all high-confidence screens approved. All 121 links checked: none return 404.
 - [x] Checked through the real chat connection with new-look's widget key: navigation, a question (12 quotations),
       a create card, update cards, the "which Dharshini?" question, assistant mode and small talk.
 
 **What you need to do before testing:**
-- [ ] Start new-look at **http://localhost:8080/NewLook_v3/public/** (your usual server), log in, and open the chat bubble.
+- [ ] Start new-look at **http://localhost:8080/** (your usual server), log in, and open the chat bubble.
+- [ ] ⚠️ new-look's own `app/Config/App.php` still has `baseURL = 'http://localhost:8080/NewLook_v3/public/'`.
+      When logged out it redirects there (404 at the root). If its own menu links break too, set
+      `app.baseURL = 'http://localhost:8080/'` in new-look's `.env`. This is a new-look setting, not Amoeba.
 - [ ] If Amoeba's servers stopped (e.g. after a reboot), start them again (two terminals):
       ```
       cd D:\AHATTRICKZ-PROJECT\amoeba-ai\backend
