@@ -24,9 +24,9 @@ Local test setup on this machine. The live server (amoeba.space) is **not** chan
 
 **What you need to do before testing:**
 - [ ] Start new-look at **http://localhost:8080/** (your usual server), log in, and open the chat bubble.
-- [ ] ⚠️ new-look's own `app/Config/App.php` still has `baseURL = 'http://localhost:8080/NewLook_v3/public/'`.
-      When logged out it redirects there (404 at the root). If its own menu links break too, set
-      `app.baseURL = 'http://localhost:8080/'` in new-look's `.env`. This is a new-look setting, not Amoeba.
+- [x] Fixed new-look's own address setting: `.env` now has `app.baseURL = 'http://localhost:8080/'`
+      (it pointed to `/NewLook_v3/public/`, which broke login). Backup: `new-look/.env.bak-before-baseurl`.
+      Login → Dashboard checked.
 - [ ] If Amoeba's servers stopped (e.g. after a reboot), start them again (two terminals):
       ```
       cd D:\AHATTRICKZ-PROJECT\amoeba-ai\backend
