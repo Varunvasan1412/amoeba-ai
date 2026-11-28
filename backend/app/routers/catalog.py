@@ -1,0 +1,106 @@
+"""Admin API for the entity catalog: import what the trace mapper produced, review, approve."""
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
+
+from app.core.auth_deps import get_current_active_admin
+from app.core.database import get_session
+from app.models.catalog import CatalogEntity, CatalogLink
+from app.models.client_config import ClientConfig
+from app.services import catalog_service
+
+router = APIRouter(prefix="/catalog", tags=["Entity Catalog"])
+
+
+async def _client(session: AsyncSession, client_id: int) -> ClientConfig:
+    client = await session.get(ClientConfig, client_id)
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+    return client
+
+
+class ImportBody(BaseModel):
+    labeled: Dict[str, Any]                 # contents of out/catalog_labeled.json
+    relations: Optional[Dict[str, Any]] = None  # contents of out/relations.json
+    app_base: str                           # path or URL the app's pages live under, e.g. "/new-look/public/"
+
+
+@router.post("/import")
+async def import_catalog(body: ImportBody, client_id: int = Query(...),
+                         session: AsyncSession = Depends(get_session), admin=Depends(get_current_active_admin)):
+    await _client(session, client_id)
+    if not body.labeled.get("screens"):
+        raise HTTPException(status_code=400, detail="labeled.screens is empty: pass the contents of catalog_labeled.json")
+    return await catalog_service.import_catalog(session, client_id, body.labeled, body.relations, body.app_base)
+
+
+@router.get("/entities")
+async def list_entities(client_id: int = Query(...), status: Optional[str] = None,
+                        session: AsyncSession = Depends(get_session), admin=Depends(get_current_active_admin)):
+    stmt = select(CatalogEntity).where(CatalogEntity.client_id == client_id)
+    if status:
+        stmt = stmt.where(CatalogEntity.status == status)
+    return (await session.execute(stmt.order_by(CatalogEntity.menu_path))).scalars().all()
+
+
+class EntityPatch(BaseModel):
+    name: Optional[str] = None
+    synonyms: Optional[List[str]] = None
+    description: Optional[str] = None
+    primary_table: Optional[str] = None
+    status: Optional[str] = None  # draft | approved | rejected
+
+
+@router.patch("/entities/{entity_id}")
+async def update_entity(entity_id: int, patch: EntityPatch, session: AsyncSession = Depends(get_session),
+                        admin=Depends(get_current_active_admin)):
+    row = await session.get(CatalogEntity, entity_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Entity not found")
+    if patch.status and patch.status not in ("draft", "approved", "rejected"):
+        raise HTTPException(status_code=400, detail="status must be draft, approved or rejected")
+    for k, v in patch.model_dump(exclude_none=True).items():
+        setattr(row, k, v)
+    if patch.model_dump(exclude_none=True, exclude={"status"}):
+        row.source = "manual"  # edited by a person: re-imports must not overwrite it
+    session.add(row)
+    await session.commit()
+    await session.refresh(row)
+    return row
+
+
+@router.post("/entities/approve-high-confidence")
+async def approve_high_confidence(client_id: int = Query(...), session: AsyncSession = Depends(get_session),
+                                  admin=Depends(get_current_active_admin)):
+    """One click: approve every draft screen whose table mapping the trace was sure about."""
+    rows = (await session.execute(select(CatalogEntity).where(
+        CatalogEntity.client_id == client_id, CatalogEntity.status == "draft", CatalogEntity.confidence == "high"))).scalars().all()
+    for r in rows:
+        r.status = "approved"
+        session.add(r)
+    await session.commit()
+    return {"approved": len(rows)}
+
+
+@router.get("/links")
+async def list_links(client_id: int = Query(...), table: Optional[str] = None, confidence: Optional[str] = None,
+                     session: AsyncSession = Depends(get_session), admin=Depends(get_current_active_admin)):
+    stmt = select(CatalogLink).where(CatalogLink.client_id == client_id)
+    if table:
+        stmt = stmt.where(CatalogLink.child_table == table)
+    if confidence:
+        stmt = stmt.where(CatalogLink.confidence == confidence)
+    return (await session.execute(stmt.order_by(CatalogLink.child_table, CatalogLink.column))).scalars().all()
+
+
+@router.get("/resolve")
+async def resolve(q: str, client_id: int = Query(...), session: AsyncSession = Depends(get_session),
+                  admin=Depends(get_current_active_admin)):
+    """Debug: what would the assistant open for this message?"""
+    res = await catalog_service.resolve_navigation(session, client_id, q)
+    short = await catalog_service.shortlist(session, client_id, q)
+    return {"query": q, "shortlist": [e.name for e in short],
+            "opens": ({"name": res["entity"].name, "url": res["entity"].url} if res else None)}

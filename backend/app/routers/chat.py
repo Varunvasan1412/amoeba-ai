@@ -1290,6 +1290,24 @@ async def websocket_endpoint(
                                         else:
                                             user_text = f"view {dest_label.lower()} table"
 
+                                # 0. Entity catalog navigation (built from the client's own app; see scripts/trace_mapper).
+                                #    Runs only for clients that have a catalog; otherwise falls through unchanged.
+                                from app.services import catalog_service
+                                cat_client = int(client_context_id) if str(client_context_id).isdigit() else None
+                                if cat_client and await catalog_service.has_catalog(local_session, cat_client):
+                                    nav = await catalog_service.resolve_navigation(local_session, cat_client, user_text)
+                                    if nav:
+                                        ent = nav["entity"]
+                                        cat_text = f"Opening {ent.name}..."
+                                        cat_actions = [{"type": "NAVIGATE", "payload": ent.url}]
+                                        print(f"🧭 [CATALOG] '{user_text}' -> {ent.name} ({ent.url})", flush=True)
+                                        ai_msg = ChatMessage(role="ai", content=cat_text, actions=cat_actions, client_id=client_id, session_id=s_id)
+                                        local_session.add(ai_msg)
+                                        await local_session.commit()
+                                        await websocket.send_json({"text": cat_text, "actions": cat_actions, "type": "chat_response"})
+                                        await websocket.send_json({"type": "done", "session_id": s_id})
+                                        return
+
                                 # 1. FastPath Navigation (GLOBAL FOR ALL MODES)
                                 from app.services.fastpath_service import execute_fastpath
                                 fast_text, fast_actions = await execute_fastpath(user_text, {"client_id": client_context_id, "session_id": s_id, "mode": mode}, db_session=local_session)

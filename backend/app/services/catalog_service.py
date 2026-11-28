@@ -1,0 +1,213 @@
+"""Entity catalog: import from the trace mapper, and resolve what the user means.
+
+Resolution has two steps and no hardcoded vocabulary:
+  1. shortlist: score every screen by how well the query's words match its name,
+     synonyms, menu path and description (all of which came from the client's own app);
+  2. decide: the client's LLM sees only that shortlist and picks one, or says the message
+     is not a navigation request at all.
+"""
+import json
+import logging
+import re
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
+
+from app.models.catalog import CatalogEntity, CatalogLink
+
+logger = logging.getLogger(__name__)
+
+STATUS_RANK = {"approved": 2, "draft": 1}
+
+
+# ------------------------------------------------------------------ import
+def _join_url(base: str, rel: str) -> str:
+    if not base:
+        return "/" + rel.lstrip("/")
+    return base.rstrip("/") + "/" + rel.lstrip("/")
+
+
+async def import_catalog(session: AsyncSession, client_id: int, labeled: Dict[str, Any],
+                         relations: Optional[Dict[str, Any]], app_base: str) -> Dict[str, int]:
+    """Upsert screens and links. Rows an admin approved, rejected or edited are never overwritten."""
+    stats = {"screens_added": 0, "screens_updated": 0, "screens_kept": 0, "links_added": 0, "links_updated": 0, "links_kept": 0}
+
+    existing = {e.url: e for e in (await session.execute(select(CatalogEntity).where(CatalogEntity.client_id == client_id))).scalars()}
+    for s in labeled.get("screens", []):
+        url = _join_url(app_base, s["url"])
+        fields = dict(
+            name=(s.get("name") or s.get("menu_path") or s["url"])[:200],
+            description=s.get("description"),
+            synonyms=[w for w in (s.get("synonyms") or []) if isinstance(w, str)][:20],
+            menu_path=s.get("menu_path"),
+            kind=s.get("kind") or "transaction",
+            actions=s.get("actions") or ["navigate"],
+            primary_table=s.get("primary_table"),
+            related_tables=(s.get("related_tables") or [])[:10],
+            filters=(s.get("filters") or [])[:15],
+            stage=s.get("stage"),
+            confidence=s.get("confidence") or "medium",
+        )
+        row = existing.get(url)
+        if row is None:
+            session.add(CatalogEntity(client_id=client_id, url=url, status="draft", source="trace", **fields))
+            stats["screens_added"] += 1
+        elif row.status == "draft" and row.source == "trace":
+            for k, v in fields.items():
+                setattr(row, k, v)
+            row.updated_at = datetime.now(timezone.utc)
+            session.add(row)
+            stats["screens_updated"] += 1
+        else:
+            stats["screens_kept"] += 1
+
+    if relations:
+        links = {(l.child_table, l.column): l for l in (await session.execute(select(CatalogLink).where(CatalogLink.client_id == client_id))).scalars()}
+        for l in relations.get("links", []):
+            if not l.get("child") or not l.get("column"):
+                continue
+            fields = dict(parent_table=l.get("parent"), parent_key=l.get("parent_key"), display_column=l.get("display_column"),
+                          choices=l.get("choices"), evidence=l.get("kind"), confidence=l.get("confidence") or "medium")
+            row = links.get((l["child"], l["column"]))
+            if row is None:
+                session.add(CatalogLink(client_id=client_id, child_table=l["child"], column=l["column"], status="draft", **fields))
+                stats["links_added"] += 1
+            elif row.status == "draft":
+                for k, v in fields.items():
+                    setattr(row, k, v)
+                session.add(row)
+                stats["links_updated"] += 1
+            else:
+                stats["links_kept"] += 1
+
+    await session.commit()
+    return stats
+
+
+# ------------------------------------------------------------------ resolve
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def _words(text: str) -> List[str]:
+    return _WORD.findall((text or "").lower())
+
+
+def _stem(w: str) -> str:
+    for suf in ("ies", "es", "s"):
+        if len(w) > 4 and w.endswith(suf):
+            return w[: -len(suf)] + ("y" if suf == "ies" else "")
+    return w
+
+
+def _score(query: str, e: CatalogEntity) -> float:
+    q = query.lower()
+    qw = {_stem(w) for w in _words(q)}
+    best = 0.0
+    phrases = [e.name] + list(e.synonyms or [])
+    for p in phrases:
+        pl = p.lower().strip()
+        if not pl:
+            continue
+        pw = {_stem(w) for w in _words(pl)}
+        if re.search(rf"\b{re.escape(pl)}\b", q):
+            best = max(best, 3.0 + len(pw) * 0.2)          # whole phrase present ("delivery challan")
+        elif pw and pw <= qw:
+            best = max(best, 2.5)                          # all its words present, any order
+        elif pw & qw:
+            best = max(best, 1.0 * len(pw & qw) / len(pw))  # partial overlap
+        else:                                              # typos: "quoatation"
+            for w in qw:
+                for x in pw:
+                    if len(w) >= 4 and len(x) >= 4 and SequenceMatcher(None, w, x).ratio() >= 0.85:
+                        best = max(best, 0.8)
+    extra = {_stem(w) for w in _words(f"{e.menu_path} {e.description}")}
+    best += 0.1 * len(qw & extra)
+    best += 0.05 * STATUS_RANK.get(e.status, 0)
+    if e.kind == "form":
+        best -= 0.3  # prefer the list screen unless the user asks to create
+    return best
+
+
+async def shortlist(session: AsyncSession, client_id: int, query: str, k: int = 8) -> List[CatalogEntity]:
+    rows = (await session.execute(select(CatalogEntity).where(
+        CatalogEntity.client_id == client_id, CatalogEntity.status != "rejected"))).scalars().all()
+    scored = sorted(((_score(query, e), e) for e in rows), key=lambda x: -x[0])
+    return [e for s, e in scored[:k] if s > 0.5]
+
+
+async def has_catalog(session: AsyncSession, client_id: int) -> bool:
+    row = (await session.execute(select(CatalogEntity.id).where(CatalogEntity.client_id == client_id).limit(1))).first()
+    return row is not None
+
+
+_DECIDE_PROMPT = """You route messages in a business app's assistant.
+Decide if the user's message asks to OPEN / GO TO / SHOW a screen of the app, and if so which one.
+Pick only from the candidate screens given. Users use everyday words, abbreviations and typos;
+match on meaning, not on exact words.
+
+Return JSON: {"gives_record_details": true|false, "asks_question_about_data": true|false,
+               "navigate": true|false, "screen_id": <id or null>, "create": true|false}
+- gives_record_details: the message contains values for a record (names, places, amounts, dates to save),
+  e.g. "create a customer named Ravi from Erode". Such messages are handled elsewhere, not by opening a screen.
+- asks_question_about_data: the message asks for numbers or records ("how many", "total", "which", "list ... where").
+- navigate: true only if the user wants a screen opened and both fields above are false.
+- create: true only if they want the empty screen for adding a new record ("open new quotation form",
+  "I want to add an employee"); false for "open quotes", "go to employees".
+- screen_id: a candidate's screen_id, or null if none fits. Screens with kind "form" are add-new forms."""
+
+
+async def _sibling(session: AsyncSession, client_id: int, e: CatalogEntity, want_form: bool) -> Optional[CatalogEntity]:
+    """The list screen for a form, or the form for a list screen (same primary table)."""
+    if not e.primary_table:
+        return None
+    rows = (await session.execute(select(CatalogEntity).where(
+        CatalogEntity.client_id == client_id, CatalogEntity.primary_table == e.primary_table,
+        CatalogEntity.status != "rejected"))).scalars().all()
+    rows = [r for r in rows if (r.kind == "form") == want_form and r.id != e.id]
+    if not want_form:
+        rows = [r for r in rows if r.kind != "report"] or rows
+        # same stage filters first: Quotation form -> Quotation list, not Job Card list on the same table
+        rows.sort(key=lambda r: -len(set(_words(r.name)) & set(_words(e.name))))
+    return rows[0] if rows else None
+
+
+async def resolve_navigation(session: AsyncSession, client_id: int, query: str, llm=None) -> Optional[Dict[str, Any]]:
+    """Return {"entity": CatalogEntity, "reason": str} when the message is a request to open a screen."""
+    cands = await shortlist(session, client_id, query)
+    if not cands:
+        return None
+    if llm is None:
+        from app.services.llm_service import get_brain
+        llm = await get_brain(client_id=client_id, session=session)
+    from langchain_core.messages import HumanMessage, SystemMessage
+    menu = [{"screen_id": e.id, "name": e.name, "menu": e.menu_path, "kind": e.kind,
+             "also_called": (e.synonyms or [])[:8], "what": e.description} for e in cands]
+    try:
+        res = await llm.ainvoke([SystemMessage(content=_DECIDE_PROMPT),
+                                 HumanMessage(content=json.dumps({"message": query, "candidates": menu}, ensure_ascii=False))])
+        txt = res.content if isinstance(res.content, str) else json.dumps(res.content)
+        m = re.search(r"\{.*\}", txt, re.S)
+        decision = json.loads(m.group(0)) if m else {}
+    except Exception as e:  # never block chat on the resolver
+        logger.warning(f"[CATALOG] resolver LLM failed: {e}")
+        return None
+    if decision.get("gives_record_details") or decision.get("asks_question_about_data"):
+        return None
+    if not decision.get("navigate") or decision.get("screen_id") is None:
+        return None
+    by_id = {e.id: e for e in cands}
+    sid = str(decision["screen_id"]).strip()
+    chosen = by_id.get(int(sid)) if sid.isdigit() else None
+    if chosen is None:
+        return None
+    # Rule, not model judgment: an add-new form opens only when the user asked to add something.
+    if decision.get("create") and chosen.kind != "form":
+        form = await _sibling(session, client_id, chosen, want_form=True)
+        chosen = form or chosen
+    elif not decision.get("create") and chosen.kind == "form":
+        listing = await _sibling(session, client_id, chosen, want_form=False)
+        chosen = listing or chosen
+    return {"entity": chosen, "candidates": [e.name for e in cands]}

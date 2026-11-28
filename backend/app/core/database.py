@@ -22,6 +22,7 @@ from app.models.audit_log import AuditLog # [NEW] Audit Trail Layer
 from app.models.table_health import TableHealth # [NEW] Table Repair Tracking Layer
 from app.models.rbac import Role, Permission, RolePermissionLink # [NEW] RBAC Models
 from app.models.login_audit import LoginAudit # [NEW] Login Audit Trail
+from app.models.catalog import CatalogEntity, CatalogLink # Entity catalog (single source of truth)
 
 
 import asyncio
