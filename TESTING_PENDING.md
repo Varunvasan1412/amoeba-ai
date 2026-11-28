@@ -8,20 +8,35 @@ Use a test client: some steps below **write to the database**.
 
 ---
 
-## 0. Setup (do once)
+## 0. Setup: ✅ done for you (local, 28 Nov 2026)
 
-- [ ] Merge or check out branch `feat/entity-catalog`, then restart the backend.
-      New tables `catalog_entity` and `catalog_link` are created on startup.
-- [ ] In **AI Infrastructure**, set the client's provider to **OpenAI** and model to **`gpt-5.6-luna`**.
-- [ ] Backend log after the first chat message shows `gpt-5.6-luna`, **not** `gpt-4o-mini`.
-- [ ] The client's database connection in Amoeba points to the new-look database.
-- [ ] Admin → **Screen Catalog** → **Import**:
-      - `scripts/trace_mapper/out/catalog_labeled.json`
-      - `scripts/trace_mapper/out/relations.json`
-      - App base path: the path where new-look's pages live, as the browser shows it
-        (e.g. `/new-look/public/` or `/NewLook_v3/public/`)
-- [ ] The import message says about 121 screens and 315 links.
-- [ ] Click **Approve all high-confidence**. The summary shows 0 to review.
+Local test setup on this machine. The live server (amoeba.space) is **not** changed.
+
+- [x] Branch `feat/entity-catalog` checked out. The local backend is running on it (catalog tables created).
+- [x] Local `backend/amoeba.db` has a new client **"New Look"** (id 2) that uses the **dev widget key** already in
+      new-look's `footer.php` (`localhost:5173/widget-loader.js`), so the chat bubble inside new-look talks to this
+      local Amoeba. A backup from before this change is at `backend/amoeba.db.bak-before-catalog-setup`.
+- [x] The client's database is the new-look MySQL (`u161593822_upvc_master`). AI is **OpenAI / gpt-5.6-luna**.
+- [x] Catalog imported (121 screens, 315 links) with base path `/NewLook_v3/public/`, and all high-confidence
+      screens approved.
+- [x] Checked through the real chat connection with new-look's widget key: navigation, a question (12 quotations),
+      a create card, update cards, the "which Dharshini?" question, assistant mode and small talk.
+
+**What you need to do before testing:**
+- [ ] Start new-look at **http://localhost:8080/NewLook_v3/public/** (your usual server), log in, and open the chat bubble.
+- [ ] If Amoeba's servers stopped (e.g. after a reboot), start them again (two terminals):
+      ```
+      cd D:\AHATTRICKZ-PROJECT\amoeba-ai\backend
+      venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+      cd D:\AHATTRICKZ-PROJECT\amoeba-ai\frontend
+      set VITE_BACKEND_URL=http://127.0.0.1:8000
+      npx vite --port 5173 --host 127.0.0.1
+      ```
+- [ ] Admin panel: http://127.0.0.1:5173/admin → log in with your local admin → Active Client **New Look**
+      → **Screen Catalog**.
+- [ ] Backend log (`backend/backend_local.log`) shows `gpt-5.6-luna` when you chat, **not** `gpt-4o-mini`.
+- [ ] To undo the setup: stop the backend and copy `amoeba.db.bak-before-catalog-setup` back over `amoeba.db`.
 
 ## 1. Screen Catalog page (admin)
 
@@ -104,8 +119,10 @@ update, delete, a data question, or small talk. The old keyword rules no longer 
 
 - [ ] The backend log shows one line per new message: `🧭 [CATALOG] route '...' -> navigate|create|update|delete|question|other`.
 - [ ] "change Dharshini's mobile number to 9000011111" (no record type given). In new-look she is both a
-      **CRM lead** and a **customer**, so Amoeba asks which one. Re-send it as "change customer Dharshini's mobile ..."
-      and you get the update card.
+      **customer** and a **lead**, so Amoeba asks "Customers or Lead Pipeline?". Re-send it as
+      "change customer Dharshini's mobile ..." and you get the update card.
+- [ ] Speed of that name lookup on a **big** client database: it searches the name columns of up to 80 main
+      tables. Fine for new-look; note it if it feels slow on a large client.
 - [ ] "increase Mohanapriya's salary by 5000" → goes to update for Employee without saying "employee".
 - [ ] **Mid-conversation replies are not re-routed**: "create employee Ravi, Erode, software engineer" →
       Amoeba asks about the designation → reply "production manager". The create flow continues; it must not

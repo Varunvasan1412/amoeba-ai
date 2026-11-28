@@ -1367,12 +1367,18 @@ async def websocket_endpoint(
                                     from app.services.intent_service import resolve_crud_intent
                                     from app.services.conversation_service import process_conversation
                                     
-                                    if cat_route and cat_route["action"] in ("update", "delete") and not cat_route.get("entity"):
-                                        # "change Dharshini's mobile": the type isn't named, so look the record up in the data.
+                                    if cat_route and cat_route["action"] in ("update", "delete"):
+                                        # Check the router's table against the data: is the named record really there?
+                                        # "increase Mohanapriya's salary" -> employee (router right, she's there);
+                                        # "change Dharshini's mobile" -> she's a customer and a lead -> ask.
                                         from app.services.catalog_crud import which_tables_have
                                         found = await which_tables_have(local_session, cat_client, user_text)
                                         hits = found["hits"]
-                                        if len(hits) == 1:
+                                        guess = cat_route.get("entity")
+                                        if guess is not None and (not found["search"] or not hits
+                                                                  or any(h["table"] == guess.primary_table for h in hits)):
+                                            pass  # router's table confirmed (or nothing identifiable to check)
+                                        elif len(hits) == 1:
                                             cat_route["entity"] = hits[0]["screen"]
                                             print(f"🧭 [CATALOG] '{found['search']}' found only in {hits[0]['table']}", flush=True)
                                         else:

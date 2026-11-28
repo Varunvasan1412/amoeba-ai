@@ -231,6 +231,11 @@ async def route_message(session: AsyncSession, client_id: int, query: str, llm=N
     names = [e.name for e in cands]
 
     rec = (decision.get("record_action") or "").lower()
+    if rec == "create" and not decision.get("gives_record_details") and chosen is not None:
+        # "I want to add a new employee" with no details: open the empty add form instead of a chat interview.
+        form = chosen if chosen.kind == "form" else await _sibling(session, client_id, chosen, want_form=True)
+        if form is not None:
+            return {"action": "navigate", "entity": form, "candidates": names}
     if rec in ("create", "update", "delete"):
         if chosen is not None and chosen.kind == "form" and rec != "create":
             chosen = await _sibling(session, client_id, chosen, want_form=False) or chosen

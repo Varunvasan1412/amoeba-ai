@@ -282,3 +282,6 @@ backend/exhaustive_repro.py
 LLM_PRICING_GUIDE.md
 LLM_TASK_PRICING_DEMO.md
 SENIOR_DEV_REVIEW.md
+
+# local DB backups made before setup changes
+*.db.bak-*

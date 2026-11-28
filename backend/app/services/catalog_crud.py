@@ -405,7 +405,7 @@ _WHO_PROMPT = """The user refers to one existing record in a business app. Retur
 
 async def which_tables_have(session: AsyncSession, client_id: int, text: str, llm=None) -> Dict[str, Any]:
     """Look the named record up in the main tables of the catalog.
-    Returns {"search": str|None, "hits": [{"table", "screen", "label"}]} (searches up to 40 main tables)."""
+    Returns {"search": str|None, "hits": [{"table", "screen", "label"}]} (searches up to 80 main tables)."""
     db = await client_db(session, client_id)
     llm = llm or await _brain(session, client_id)
     who = await _ask_json(llm, _WHO_PROMPT, {"message": text})
@@ -416,13 +416,16 @@ async def which_tables_have(session: AsyncSession, client_id: int, text: str, ll
     screens = (await session.execute(select(CatalogEntity).where(
         CatalogEntity.client_id == client_id, CatalogEntity.status != "rejected",
         CatalogEntity.kind.in_(["master", "transaction"])))).scalars().all()
+    # Several screens can share a table (a dashboard and the list). Name each table after its plainest list
+    # screen: the one that joins the fewest other tables.
+    screens = sorted(screens, key=lambda e: (len(e.related_tables or []), len(e.filters or [])))
     seen, hits = set(), []
     for e in screens:
         t = e.primary_table
         if not t or t in seen or not _IDENT.match(t):
             continue
         seen.add(t)
-        if len(seen) > 40:
+        if len(seen) > 80:
             break
         cols = [c["name"] for c in await db.columns(t)
                 if "name" in c["name"].lower() and not c["name"].lower().endswith("_id") and c["type"] in ("varchar", "char", "text")]
