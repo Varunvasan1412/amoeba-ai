@@ -202,3 +202,41 @@ def test_reports():
     assert listing and listing["rows"] and len(listing["rows"]) == 12, (listing or {}).get("sql")
     assert any("customer" in k.lower() for k in listing["rows"][0]), listing["rows"][0]
     assert not wrong, wrong
+
+
+# ---------------------------------------------------------------- update & delete (needs the local new-look MySQL)
+def test_update_delete():
+    from app.services import catalog_crud
+    db = catalog_crud.ClientDB(NEWLOOK_DB)
+    try:
+        asyncio.run(db.fetch("SELECT 1"))
+    except Exception:
+        pytest.skip("new-look MySQL not reachable")
+
+    async def fake_db(session, cid):
+        return db
+    catalog_crud.client_db = fake_db
+    llm = make_openai_chat(os.getenv("CATALOG_TEST_MODEL", "gpt-5.6-luna"), 0)
+
+    async def run():
+        engine, maker, _ = await make_db()
+        async with maker() as s:
+            text = "change Mohanapriya's salary to 30000 monthly and move her to Coimbatore"
+            emp = await catalog_crud.find_records(s, 1, "employee", "Employee", text, llm=llm)
+            rec = await catalog_crud.load_record(s, 1, "employee", emp[0]["id"])
+            up = await catalog_crud.prepare_update(s, 1, "employee", "Employee", rec, text, llm=llm)
+            by_mobile = await catalog_crud.find_records(s, 1, "customer", "Customer", "change the city of the customer with mobile 9342701117 to Erode", llm=llm)
+            several = await catalog_crud.find_records(s, 1, "customer", "Customer", "change Dhan's city to Chennai", llm=llm)
+            vendor = await catalog_crud.find_records(s, 1, "vendor", "Vendor", "delete the vendor Ramakrishnan", action="delete", llm=llm)
+            none = await catalog_crud.find_records(s, 1, "customer", "Customer", "remove customer Arjun", action="delete", llm=llm)
+        await engine.dispose()
+        return emp, up, by_mobile, several, vendor, none
+
+    emp, up, by_mobile, several, vendor, none = asyncio.run(run())
+    assert len(emp) == 1 and emp[0]["id"] == 1
+    assert float(up["fields"]["salary"]) == 30000 and str(up["fields"]["salary_type"]) == "1"
+    assert up["display"]["City"] == {"old": "Pallipalayam", "new": "Coimbatore"} and not up["questions"]
+    assert [r["id"] for r in by_mobile] == [5]                 # found by mobile number, not by name
+    assert sorted(r["id"] for r in several) == [2, 5]          # "Dhan" -> Dhanushka and Dhanasri: user must pick
+    assert [r["id"] for r in vendor] == [1]
+    assert none == []                                          # no such customer: say so, never guess

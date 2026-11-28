@@ -43,7 +43,8 @@ class ClientDB:
                                           password=self.url.password or "", db=self.url.database, charset="utf8mb4")
             try:
                 async with conn.cursor(aiomysql.DictCursor) as cur:
-                    await cur.execute(sql, args)
+                    # no args -> pass None, or the driver treats every "%" (e.g. LIKE '%abc%') as a placeholder
+                    await cur.execute(sql, args if args else None)
                     return list(await cur.fetchall())
             finally:
                 conn.close()
@@ -241,3 +242,143 @@ async def _ask_json(llm, system: str, payload: Dict[str, Any]) -> Optional[Dict[
     except Exception as e:
         logger.warning(f"[CATALOG CRUD] LLM call failed: {e}")
         return None
+
+
+# ------------------------------------------------------------------ update / delete: find the record
+_FIND_PROMPT = """The user wants to {action} an existing {record} record. Write ONE read-only {dialect} SELECT that finds
+the record(s) they mean. Use only the description of WHICH record (name, number, date, customer...), never the
+change they want to make. Main table: {table}. Use only the tables and columns given; join linked tables to match
+by name. Select the main table's primary key AS id, plus 2-4 columns that let a person recognise the record
+(show names, not ids). Match text loosely (LIKE '%...%', case-insensitive). Order the most likely match first.
+Return JSON: {{"sql": "..."}} or {{"sql": null}} if the message doesn't say which record."""
+
+
+async def find_records(session: AsyncSession, client_id: int, table: str, record_name: str, text: str,
+                       action: str = "update", llm=None) -> Optional[List[Dict[str, Any]]]:
+    """Rows [{id, ...readable columns}] the user refers to, [] if none, None if the catalog path can't tell."""
+    from app.services.catalog_report import check_sql, UnsafeSQL, _plain
+    db = await client_db(session, client_id)
+    if db is None:
+        return None
+    links = (await session.execute(select(CatalogLink).where(
+        CatalogLink.client_id == client_id, CatalogLink.child_table == table,
+        CatalogLink.status != "rejected", CatalogLink.confidence != "low"))).scalars().all()
+    schema, ctx_links = {}, []
+    for t in [table] + [l.parent_table for l in links if l.parent_table]:
+        if t in schema or not _IDENT.match(t or ""):
+            continue
+        cols = await db.columns(t)
+        if cols:
+            schema[t] = [f"{c['name']} {c['type']}" for c in cols]
+    for l in links:
+        if l.parent_table in schema:
+            ctx_links.append(f"{table}.{l.column} -> {l.parent_table}.{l.parent_key or 'id'} (name: {l.display_column or 'name'})")
+        elif l.choices:
+            ctx_links.append(f"{table}.{l.column} values: " + ", ".join(f"{k}={v}" for k, v in list(l.choices.items())[:12]))
+    if table not in schema:
+        return None
+    dialect = "mysql" if db.mysql else "postgres"
+    llm = llm or await _brain(session, client_id)
+    prompt = _FIND_PROMPT.format(action=action, record=record_name, table=table, dialect="MySQL" if db.mysql else "PostgreSQL")
+    plan = await _ask_json(llm, prompt, {"message": text, "tables": schema, "links": ctx_links})
+    if not plan or not plan.get("sql"):
+        return None
+    try:
+        safe = check_sql(plan["sql"], set(schema), dialect)
+        safe = re.sub(r"LIMIT\s+\d+\s*$", "LIMIT 10", safe, flags=re.I)
+        rows = [{k: _plain(v) for k, v in r.items()} for r in await db.fetch(safe)]
+    except (UnsafeSQL, Exception) as e:
+        logger.info(f"[CATALOG CRUD] find_records failed: {e}")
+        return None
+    if rows and "id" not in rows[0]:
+        return None
+    seen, out = set(), []
+    for r in rows:  # same record via several joined rows counts once
+        if str(r["id"]) not in seen:
+            seen.add(str(r["id"]))
+            out.append(r)
+    return out
+
+
+async def load_record(session: AsyncSession, client_id: int, table: str, record_id: Any) -> Optional[Dict[str, Any]]:
+    from app.services.catalog_report import _plain
+    db = await client_db(session, client_id)
+    if db is None or not _IDENT.match(table):
+        return None
+    rows = await db.fetch(f"SELECT * FROM `{table}` WHERE `id` = %s LIMIT 1", (record_id,))
+    return {k: _plain(v) for k, v in rows[0].items()} if rows else None
+
+
+# ------------------------------------------------------------------ update: the new values
+_UPDATE_PROMPT = """The user wants to change an existing {record} record. You get its current values and the table's columns.
+Return ONLY the columns the user asks to change, with the new value as the user said it (for "pick from" columns the
+text as said, e.g. "Coimbatore"; it is looked up later). Do not repeat unchanged values. Dates YYYY-MM-DD (today is {today}).
+Relative changes ("increase salary by 5000") must be computed from the current value.
+Return JSON: {{"values": {{"<column>": <new value>}}, "unused": ["..."]}}"""
+
+
+async def prepare_update(session: AsyncSession, client_id: int, table: str, record_name: str, record: Dict[str, Any],
+                         text: str, llm=None) -> Dict[str, Any]:
+    db = await client_db(session, client_id)
+    if db is None:
+        raise RuntimeError("client has no database connection")
+    cols = await db.columns(table)
+    links = {l.column: l for l in (await session.execute(select(CatalogLink).where(
+        CatalogLink.client_id == client_id, CatalogLink.child_table == table, CatalogLink.status != "rejected"))).scalars()}
+    spec = []
+    for c in cols:
+        if c["name"].lower() in SYSTEM_COLUMNS:
+            continue
+        item = {"column": c["name"], "type": c["type"], "current": record.get(c["name"])}
+        l = links.get(c["name"])
+        if l and l.parent_table:
+            item["pick from"] = l.parent_table
+        elif l and l.choices:
+            item["choices"] = list(l.choices.values())[:20]
+        spec.append(item)
+    llm = llm or await _brain(session, client_id)
+    d = await _ask_json(llm, _UPDATE_PROMPT.format(record=record_name, today=date.today().isoformat()), {"message": text, "columns": spec})
+    if d is None:
+        raise RuntimeError("value extraction failed")
+    known = {c["name"] for c in cols} - SYSTEM_COLUMNS
+    said = {k: v for k, v in (d.get("values") or {}).items() if k in known}
+
+    fields, display, questions = {}, {}, []
+    for col, val in said.items():
+        label = _label(col)
+        link = links.get(col)
+        old = record.get(col)
+        old_shown = old
+        if link and (link.parent_table or link.choices) and old not in (None, "", 0, "0"):
+            hit = await lookup(db, link, old)  # show the old value by name too
+            old_shown = hit.get("label", old) if "id" in hit else old
+        if not link or (not link.parent_table and not link.choices):
+            new_id, new_shown = val, val
+        else:
+            hit = await lookup(db, link, val)
+            if "id" not in hit:
+                opts = hit.get("options")
+                questions.append(f"**{label}**: " + (f"which one did you mean for \"{val}\"? " + ", ".join(map(str, opts[:6]))
+                                                      if opts else f"I couldn't find \"{val}\"."))
+                continue
+            new_id, new_shown = hit["id"], hit["label"]
+        if str(old) == str(new_id):
+            continue  # no actual change
+        fields[col] = new_id
+        display[label] = {"old": old_shown, "new": new_shown}
+    if not fields and not questions:
+        questions.append("I couldn't tell what to change. Which field should get which new value?")
+    return {"fields": fields, "display": display, "questions": questions}
+
+
+def record_label(record_name: str, row: Dict[str, Any]) -> str:
+    """'Customer (Dhanasri | 9342701117)': name-like values first, no repeats, no raw ids."""
+    keys = [k for k in row if k != "id" and not str(k).endswith("_id") and str(row[k]).strip() not in ("", "None", "0", "0.0")]
+    keys.sort(key=lambda k: (0 if "name" in str(k).lower() else 1))
+    parts = []
+    for k in keys:
+        v = str(row[k])
+        if v not in parts:
+            parts.append(v)
+    parts = parts[:3]
+    return f"{record_name} (" + " | ".join(parts) + ")" if parts else f"{record_name} #{row.get('id')}"

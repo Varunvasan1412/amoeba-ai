@@ -16,6 +16,7 @@ import traceback
 from app.services.audit_service import log_event
 
 import uuid
+from sqlalchemy.orm.attributes import flag_modified
 from app.services.crud_llm_service import CrudLlmService
 from app.services.crud_foundation import validate_operation, execute_crud_operation
 from app.models.crud_schema import CrudOperation
@@ -121,6 +122,7 @@ async def process_conversation(
     if state:
         state.view_mode = view_mode
         state.updated_at = datetime.now(timezone.utc)
+        flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
         db_session.add(state)
         await db_session.commit()
     
@@ -193,6 +195,7 @@ async def process_conversation(
                         view_mode=view_mode,
                         current_step="start", collected_data={}
                     )
+                    flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
                     db_session.add(state)
                     await db_session.commit()
                     await db_session.refresh(state)
@@ -208,6 +211,7 @@ async def process_conversation(
                         current_step="resolve_ambiguity",
                         collected_data={"original_query": user_input}
                     )
+                    flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
                     db_session.add(state)
                     await db_session.commit()
                     return f"I found multiple options for your request. Which one did you mean?", [{"type": "entity_selection", "payload": matches[:10]}]
@@ -224,6 +228,7 @@ async def process_conversation(
                 view_mode=view_mode,
                 current_step="start", collected_data=init_data
             )
+            flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
             db_session.add(state)
             await db_session.commit()
             await db_session.refresh(state)
@@ -295,6 +300,7 @@ async def process_conversation(
         state.updated_at = datetime.now(timezone.utc)
         if state.collected_data and "original_query" in state.collected_data:
             user_input = state.collected_data["original_query"]
+        flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
         db_session.add(state)
         await db_session.commit()
     
@@ -358,6 +364,7 @@ async def handle_create_flow(user_input: str, state: ConversationState, db_sessi
                     # Ask back instead of guessing; the next message is appended to the original request.
                     state.current_step = "collect_fields"
                     state.collected_data = {**state.collected_data, "extracted_fields": prep["fields"]}
+                    flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
                     db_session.add(state)
                     await db_session.commit()
                     got = ", ".join(f"{k}: {v}" for k, v in prep["display"].items()) or "nothing yet"
@@ -367,12 +374,14 @@ async def handle_create_flow(user_input: str, state: ConversationState, db_sessi
                 is_valid, err, context = await validate_operation(crud_op, state.client_id, "SYSTEM", db_session)
                 if not is_valid:
                     state.current_step = "collect_fields"
+                    flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
                     db_session.add(state)
                     await db_session.commit()
                     return f"I can't create this yet: {err}\n\nReply with the missing details (or type *cancel*).", []
                 op_id = str(uuid.uuid4())
                 state.collected_data = {**state.collected_data, "operation_id": op_id, "operation_data": crud_op.model_dump(), "ui_label": friendly_name}
                 state.current_step = "confirm"
+                flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
                 db_session.add(state)
                 await db_session.commit()
                 payload = {"action": "CREATE", "entity_label": friendly_name, "fields": prep["display"], "operation_id": op_id}
@@ -452,6 +461,7 @@ async def handle_create_flow(user_input: str, state: ConversationState, db_sessi
                     if not state.collected_data: state.collected_data = {}
                     state.collected_data["original_request"] = full_query
                     state.collected_data["extracted_fields"] = crud_op.fields
+                    flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
                     db_session.add(state)
                     await db_session.commit()
                     return f"Please complete the form below to create **{friendly_name}**:", [{"type": "form", "payload": form_structure}]
@@ -473,6 +483,7 @@ async def handle_create_flow(user_input: str, state: ConversationState, db_sessi
             state.collected_data["operation_data"] = crud_op.model_dump()
             state.collected_data["ui_label"] = friendly_name
             state.current_step = "confirm"
+            flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
             db_session.add(state)
             await db_session.commit()
             
@@ -548,6 +559,23 @@ async def handle_update_flow(user_input: str, state: ConversationState, db_sessi
         except Exception:
             parsed_form = None
 
+    # Entity catalog path: find the record with a checked lookup query, resolve new values by name.
+    from app.services import catalog_service
+    if not parsed_form and await catalog_service.has_catalog(db_session, state.client_id):
+        from app.services import catalog_crud
+        if state.current_step == "start":
+            rows = await catalog_crud.find_records(db_session, state.client_id, state.entity_name, friendly_name, user_input, action="update")
+            if rows is not None:
+                return await _catalog_pick(rows, "update", user_input, state, db_session, friendly_name)
+        elif state.current_step == "select_record" and (state.collected_data or {}).get("catalog"):
+            record_id = (state.collected_data.get("selection_map") or {}).get(user_input.strip())
+            if not record_id:
+                return "Invalid selection. Please select a valid record from the options provided.", []
+            return await _catalog_stage_update(record_id, state.collected_data.get("original_request", ""), state, db_session, friendly_name)
+        elif state.current_step == "catalog_update_fields":
+            full = (state.collected_data.get("original_request", "") + ". " + user_input).strip(". ")
+            return await _catalog_stage_update(state.collected_data.get("record_id"), full, state, db_session, friendly_name)
+
     if state.current_step == "collect_update_fields" and parsed_form:
         record_id = state.collected_data.get("record_id")
         record = state.collected_data.get("record_data", {})
@@ -594,6 +622,7 @@ async def handle_update_flow(user_input: str, state: ConversationState, db_sessi
             if not state.collected_data: state.collected_data = {}
             state.collected_data["original_request"] = user_input
             state.collected_data["selection_map"] = selection_map
+            flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
             db_session.add(state)
             await db_session.commit()
             return f"I found multiple matching records. Which {friendly_name} would you like to update?", [{"type": "record_selection", "payload": formatted_records}]
@@ -697,6 +726,7 @@ async def _stage_update(record: dict, user_query: str, state: ConversationState,
             state.collected_data["record_data"] = record
             state.collected_data["crud_fields"] = crud_op.fields
             state.collected_data["original_request"] = user_query
+            flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
             db_session.add(state)
             await db_session.commit()
 
@@ -740,6 +770,7 @@ async def _confirm_update(crud_op: CrudOperation, record: dict, state: Conversat
     state.collected_data["record_label"] = record_label
     
     state.current_step = "confirm"
+    flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
     db_session.add(state)
     await db_session.commit()
     
@@ -765,11 +796,84 @@ async def _confirm_update(crud_op: CrudOperation, record: dict, state: Conversat
         {"type": "crud_confirmation", "payload": payload}
     ]
 
+async def _catalog_pick(rows: List[dict], action: str, user_input: str, state: ConversationState,
+                        db_session: AsyncSession, friendly_name: str) -> Tuple[str, List[Any]]:
+    """0 rows: say so. Several: let the user pick. One: go on to update/delete it."""
+    from app.services.catalog_crud import record_label
+    if not rows:
+        await db_session.delete(state)
+        await db_session.commit()
+        return f"I couldn't find any {friendly_name} matching that description.", []
+    if len(rows) > 1:
+        selection_map, options = {}, []
+        for r in rows:
+            token = str(uuid.uuid4())
+            selection_map[token] = str(r["id"])
+            options.append({"token": token, "label": record_label(friendly_name, r).split("(", 1)[-1].rstrip(")")})
+        state.current_step = "select_record"
+        state.collected_data = {**(state.collected_data or {}), "original_request": user_input,
+                                "selection_map": selection_map, "catalog": True}
+        flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
+        db_session.add(state)
+        await db_session.commit()
+        return f"I found {len(rows)} matching records. Which {friendly_name} would you like to {action}?", [{"type": "record_selection", "payload": options}]
+    if action == "delete":
+        return await _stage_delete(rows[0], state, db_session, friendly_name)
+    return await _catalog_stage_update(rows[0]["id"], user_input, state, db_session, friendly_name)
+
+
+async def _catalog_stage_update(record_id: Any, request: str, state: ConversationState, db_session: AsyncSession,
+                                friendly_name: str) -> Tuple[str, List[Any]]:
+    from app.services import catalog_crud
+    record = await catalog_crud.load_record(db_session, state.client_id, state.entity_name, record_id)
+    if not record:
+        await db_session.delete(state)
+        await db_session.commit()
+        return "That record no longer exists. Please try again.", []
+    try:
+        up = await catalog_crud.prepare_update(db_session, state.client_id, state.entity_name, friendly_name, record, request)
+    except Exception as e:
+        await db_session.delete(state)
+        await db_session.commit()
+        return f"I couldn't prepare that update ({e}). Please try again.", []
+    label = catalog_crud.record_label(friendly_name, {k: v for k, v in record.items() if k in ("id", "name", "number", "code") or "name" in k or "number" in k})
+    if up["questions"]:
+        state.current_step = "catalog_update_fields"
+        state.collected_data = {**(state.collected_data or {}), "record_id": record_id, "original_request": request}
+        flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
+        db_session.add(state)
+        await db_session.commit()
+        questions = "\n".join(f"- {q}" for q in up["questions"])
+        return f"Updating **{label}**.\n\n{questions}\n\nReply with the details, or type *cancel*.", []
+    crud_op = CrudOperation(action="UPDATE", table=state.entity_name, record_id=record_id, fields=up["fields"])
+    is_valid, err, _ = await validate_operation(crud_op, state.client_id, "SYSTEM", db_session)
+    if not is_valid:
+        await db_session.delete(state)
+        await db_session.commit()
+        return f"Validation failed: {err}", []
+    op_id = str(uuid.uuid4())
+    state.collected_data = {**(state.collected_data or {}), "operation_id": op_id, "operation_data": crud_op.model_dump(),
+                            "ui_label": friendly_name, "record_label": label, "record_id": record_id}
+    state.current_step = "confirm"
+    flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
+    db_session.add(state)
+    await db_session.commit()
+    payload = {"action": "UPDATE", "entity_label": friendly_name, "record_label": label, "fields": up["display"], "operation_id": op_id}
+    return f"Please confirm the updates for **{label}**.", [{"type": "confirmation", "payload": payload}, {"type": "crud_confirmation", "payload": payload}]
+
+
 async def handle_delete_flow(user_input: str, state: ConversationState, db_session: AsyncSession) -> Tuple[str, List[Any]]:
     friendly_name = await get_friendly_entity_label(state.client_id, state.entity_name, db_session, module=state.module)
     if state.module:
         log_event(state.client_id, action="CONTEXT_MODULE_USED", entity=friendly_name, table_name=state.entity_name, details={"module": state.module, "intent": "delete"})
     
+    from app.services import catalog_service
+    if state.current_step == "start" and await catalog_service.has_catalog(db_session, state.client_id):
+        from app.services import catalog_crud
+        rows = await catalog_crud.find_records(db_session, state.client_id, state.entity_name, friendly_name, user_input, action="delete")
+        if rows is not None:
+            return await _catalog_pick(rows, "delete", user_input, state, db_session, friendly_name)
+
     if state.current_step == "start":
         filters = await CrudLlmService.extract_filters(state.client_id, db_session, "DELETE", state.entity_name, friendly_name, user_input)
         
@@ -801,6 +905,7 @@ async def handle_delete_flow(user_input: str, state: ConversationState, db_sessi
             if not state.collected_data: state.collected_data = {}
             state.collected_data["original_request"] = user_input
             state.collected_data["selection_map"] = selection_map
+            flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
             db_session.add(state)
             await db_session.commit()
             return f"I found multiple matching records. Which {friendly_name} would you like to delete?", [{"type": "record_selection", "payload": formatted_records}]
@@ -864,6 +969,7 @@ async def _stage_delete(record: dict, state: ConversationState, db_session: Asyn
         state.collected_data["record_label"] = record_label
         
         state.current_step = "confirm"
+        flag_modified(state, 'collected_data')  # JSON edited in place is not auto-detected
         db_session.add(state)
         await db_session.commit()
         
