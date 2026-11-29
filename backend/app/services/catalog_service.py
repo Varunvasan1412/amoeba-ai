@@ -324,3 +324,66 @@ async def resolve_navigation(session: AsyncSession, client_id: int, query: str, 
     """{"entity": CatalogEntity, "candidates": [...]} when the message asks to open a screen, else None."""
     r = await route_message(session, client_id, query, llm=llm)
     return r if r and r["action"] == "navigate" else None
+
+
+# ------------------------------------------------------------------ follow-ups and corrections
+_FOLLOW_UP_PROMPT = """You help a business app's assistant understand a message in an ongoing chat.
+You get the user's previous question, the assistant's answer, and the user's new message. Decide:
+- is_follow_up: true if the new message only makes full sense together with the previous question: it corrects it
+  ("no, I meant the ones where money is still due"), narrows it ("only for Erode", "just this month"), or asks the
+  same thing about something else ("and for vendors?", "what about last month?"). False for a new, self-contained
+  request ("open quotations", "how many customers do we have?") and for greetings or thanks.
+  If "new_message_names_screen" is given, the new message names a screen of the app by itself, so it is a new
+  request (false) unless the user is saying the previous answer was wrong ("no, I meant the invoice ageing").
+- is_correction: true if the user says the previous answer was not what they meant ("no", "I meant", "not that",
+  "that's wrong").
+- question: if is_follow_up, ONE complete, self-contained question that combines both, keeping the user's own
+  words for what they want; otherwise the new message unchanged.
+Return JSON: {"is_follow_up": true|false, "is_correction": true|false, "question": "..."}"""
+
+FOLLOW_UP_MAX_WORDS = 20  # longer messages are almost always self-contained; skip the extra AI step
+
+
+async def resolve_follow_up(session: AsyncSession, client_id: int, text: str, history: List[Dict[str, str]],
+                            llm=None) -> Optional[Dict[str, Any]]:
+    """{"question", "is_follow_up", "is_correction", "prev_question", "prev_answer"} or None (not applicable)."""
+    if not text or text.lstrip().startswith("{") or len(text.split()) > FOLLOW_UP_MAX_WORDS:
+        return None
+    prev_q, prev_a = None, None
+    for i in range(len(history) - 1, -1, -1):
+        m = history[i]
+        if m.get("role") == "user" and (m.get("content") or "").strip() and m.get("content").strip() != text.strip():
+            prev_q = m["content"].strip()
+            later = [x for x in history[i + 1:] if x.get("role") in ("ai", "assistant")]
+            prev_a = (later[0].get("content") or "")[:600] if later else ""
+            break
+    if not prev_q or prev_q.lstrip().startswith("{"):
+        return None
+    llm = llm or await client_llm(session, client_id)
+    payload = {"previous_question": prev_q, "assistant_answer": prev_a, "new_message": text}
+    if session is not None:
+        # does the new message name a screen on its own? ("show me the follow ups" -> Follow-ups)
+        short = await shortlist(session, client_id, text, k=1)
+        if short and _score(text, short[0]) >= 2.5:  # all of a screen's words present ("follow ups" ~ "follow-ups")
+            payload["new_message_names_screen"] = short[0].name
+    from langchain_core.messages import HumanMessage, SystemMessage
+    try:
+        res = await llm.ainvoke([SystemMessage(content=_FOLLOW_UP_PROMPT), HumanMessage(content=json.dumps(payload, ensure_ascii=False))])
+        txt = res.content if isinstance(res.content, str) else json.dumps(res.content)
+        m = re.search(r"\{.*\}", txt, re.S)
+        d = json.loads(m.group(0)) if m else {}
+    except Exception as e:
+        logger.warning(f"[CATALOG] follow-up check failed: {e}")
+        return None
+    q = (d.get("question") or "").strip()
+    return {"is_follow_up": bool(d.get("is_follow_up")) and bool(q), "is_correction": bool(d.get("is_correction")),
+            "question": q or text, "prev_question": prev_q, "prev_answer": prev_a}
+
+
+async def log_correction(session: AsyncSession, client_id: int, session_id: str, fu: Dict[str, Any], text: str) -> None:
+    """A typed "no, I meant ..." goes to the admin's Wrong answers list, like a thumbs-down with a note."""
+    from app.models.catalog import AnswerFeedback
+    session.add(AnswerFeedback(client_id=client_id, session_id=(session_id or "")[:100], question=fu["prev_question"][:4000],
+                               answer=(fu.get("prev_answer") or "")[:8000], rating="down",
+                               comment=f"(automatic) The user corrected it: \"{text[:1500]}\" -> answered as: \"{fu['question'][:400]}\""))
+    await session.commit()

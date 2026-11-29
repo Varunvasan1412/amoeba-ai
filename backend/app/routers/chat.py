@@ -1365,6 +1365,15 @@ async def websocket_endpoint(
                                         await local_session.commit()
                                         pending = None
                                     if pending is None:
+                                        # Follow-ups and corrections ("no, I meant the ones with money due", "only for
+                                        # Erode", "and last month?") are answered together with the previous question.
+                                        fu = await catalog_service.resolve_follow_up(local_session, cat_client, user_text, formatted_history)
+                                        if fu and fu["is_follow_up"]:
+                                            print(f"🔁 [CATALOG] follow-up '{user_text[:60]}' -> '{fu['question'][:100]}'", flush=True)
+                                            if fu["is_correction"]:
+                                                await catalog_service.log_correction(local_session, cat_client, s_id, fu, user_text)
+                                            user_text = fu["question"]
+                                    if pending is None:
                                         cat_route = await catalog_service.route_message(local_session, cat_client, user_text)
                                         if cat_route:
                                             r_ent = cat_route.get("entity")

@@ -31,6 +31,15 @@ Still for a person to check: the items left unticked below (Screen Catalog page 
 catalog, speed), and that each **navigation link opens the right page inside new-look** (link targets were
 checked, but not the in-page jump).
 
+## ✅ New (30 Nov 2026): follow-ups and typed corrections
+
+Amoeba now understands a short message together with the previous question: corrections ("no, I meant the ones
+where money is still due"), narrowing ("only for Dharshini", "and last month?") and switches ("what about
+Coimbatore?"). A message that names a page on its own ("show me the follow ups") stays a new request.
+Typed corrections are saved automatically to Screen Catalog -> **Wrong answers** ("(automatic) The user corrected
+it: ..."), so you see which meanings users needed that weren't offered as "Did you mean" buttons.
+- [ ] Try: "how many pending invoices?" -> "no, I meant the ones where money is still due" -> "only for Dharshini".
+
 ## ✅ New (30 Nov 2026): "Did you mean" + learning each client's meaning
 
 When the same words name several screens with different records ("pending invoices" = Invoice page AND

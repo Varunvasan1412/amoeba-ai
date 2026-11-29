@@ -222,6 +222,7 @@ the screens; apply the same condition the screen uses. Give columns readable ali
 For "how many" / "total" questions return the number(s); for lists return the useful columns, newest first.
 When you join a lookup table (city, category, status...) count the main records with COUNT(DISTINCT main.id):
 lookup tables can contain duplicate rows, and a plain COUNT(*) would count a record once per duplicate.
+For the same reason, when you LIST records and join lookup tables, use SELECT DISTINCT so each record appears once.
 IF "the_user_named_this_screen" is given, the user means exactly the records that screen shows, so the answer
 matches what they see on it: select FROM its main_table and apply ALL its conditions. You may join other tables for
 names or amounts and add conditions the question asks for (a customer, a period), but never count or list a

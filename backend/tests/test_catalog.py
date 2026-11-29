@@ -301,3 +301,34 @@ def test_router():
         if not ok:
             wrong.append(text)
     assert not wrong, wrong
+
+
+# ---------------------------------------------------------------- follow-ups and corrections
+FOLLOW_UP_CASES = [
+    # (previous question, new message, is follow-up?, is correction?, words that must appear in the rewrite)
+    ("how many pending invoices?", "no, I meant the ones where money is still due", True, True, ["invoice"]),
+    ("how many quotations do we have?", "and last month?", True, False, ["quotation", "last month"]),
+    ("list all customers from Erode", "what about Coimbatore?", True, False, ["customer", "coimbatore"]),
+    ("how many quotations do we have?", "open lead management", False, False, []),
+    ("how many quotations do we have?", "thanks", False, False, []),
+]
+
+
+def test_follow_ups():
+    llm = make_openai_chat(os.getenv("CATALOG_TEST_MODEL", "gpt-5.6-luna"), 0)
+
+    async def run():
+        out = []
+        for prev, new, *_ in FOLLOW_UP_CASES:
+            hist = [{"role": "user", "content": prev}, {"role": "ai", "content": "(answer)"}]
+            out.append(await catalog_service.resolve_follow_up(None, 1, new, hist, llm=llm))
+        return out
+
+    wrong = []
+    for (prev, new, want_fu, want_corr, words), r in zip(FOLLOW_UP_CASES, asyncio.run(run())):
+        ok = r is not None and r["is_follow_up"] == want_fu and (not want_fu or (r["is_correction"] == want_corr
+             and all(w in r["question"].lower() for w in words)))
+        print(f"{'OK ' if ok else 'BAD'} {new!r:50} -> {r}")
+        if not ok:
+            wrong.append(new)
+    assert not wrong, wrong
