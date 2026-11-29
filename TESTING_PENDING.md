@@ -31,6 +31,14 @@ Still for a person to check: the items left unticked below (Screen Catalog page 
 catalog, speed), and that each **navigation link opens the right page inside new-look** (link targets were
 checked, but not the in-page jump).
 
+## ✅ All sample questions re-run in the real widget (local DB via Docker), 29 Nov 2026: 71 OK, 0 failed
+
+6 answers are "no records" or "opens the report page" and are correct for the test data / by design:
+quotations for Rangaraj and "created by Rangaraj last month" (Rangaraj exists only in the live data),
+payments this month (none in November in the test data), and "show all pending invoices", "sales by
+product", "stock by category", which open their report pages (a bare "show X" opens the screen).
+Decide whether you'd rather have those three answered in chat.
+
 ## ✅ Screen tables corrected (29 Nov 2026)
 
 The setup scripts now (1) count a query repeated once per row only once, (2) give single-record lookups
