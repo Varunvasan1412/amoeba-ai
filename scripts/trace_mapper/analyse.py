@@ -47,6 +47,31 @@ def _f(st):
     return got if got is not None else [f for f in st["filters"] if not DATE_LITERAL.search(f)]
 
 
+def _url_tokens(url):
+    parts = [x for x in re.split(r"[/?]", url.lower()) if x and x != "index.php"]
+    toks = set()
+    for x in parts[1:]:
+        for t in re.split(r"[_\-]", x):
+            t = re.sub(r"(create|add|new|list|edit|save)$", "", t)
+            if len(t) >= 3:
+                toks.add(t.rstrip("s"))
+    return (parts[0] if parts else ""), toks
+
+
+def _list_page_for_form(form_url, catalog):
+    """crm/lead_create -> crm/leads; master/employeecreate -> master/employee. None if no clear match."""
+    ctl, toks = _url_tokens(form_url)
+    best, best_n = None, 0
+    for c in catalog:
+        if c.get("kind") == "form" or not c.get("primary_table"):
+            continue
+        c_ctl, c_toks = _url_tokens(c["url"])
+        n = len(toks & c_toks)
+        if c_ctl == ctl and n > best_n:
+            best, best_n = c, n
+    return best
+
+
 def norm(sql):
     s = re.sub(r"'(?:[^'\\]|\\.)*'", "?", sql)
     s = re.sub(r"\b\d+\b", "?", s)
@@ -77,7 +102,9 @@ for p in pages:
     for t in ranked:
         used[t] += 1
     if p.get("kind") == "form":  # a create form saves into its list page's table, not into its dropdown tables
-        parent = next((c for c in catalog if c["url"] == p.get("parent_url")), None)
+        # Its list page = the screen whose ADDRESS matches it (crm/lead_create <-> crm/leads), not just the page the
+        # "add" button was found on (a dashboard quick-add button would hand the form the dashboard's table).
+        parent = _list_page_for_form(p["url"], catalog) or next((c for c in catalog if c["url"] == p.get("parent_url")), None)
         if parent and parent["primary_table"]:
             ranked = [parent["primary_table"]] + [t for t in ranked if t != parent["primary_table"]]
             score[parent["primary_table"]] = max(score[parent["primary_table"]], 3)

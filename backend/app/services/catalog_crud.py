@@ -33,41 +33,72 @@ _IDENT = re.compile(r"^[A-Za-z0-9_]+$")
 
 # ------------------------------------------------------------------ client DB access (parameterised)
 class ClientDB:
+    """Parameterised access to a client's database.
+
+    Shared hosting (e.g. Hostinger) limits connections per hour per DB user, and the client's own app uses
+    the same allowance. So connections are POOLED (reused) per database and event loop, and table columns
+    are cached for a few minutes instead of re-read on every message."""
+    _pools: Dict[Any, Any] = {}
+    _columns: Dict[Any, Any] = {}
+    COLUMNS_TTL = 600  # seconds
+
     def __init__(self, url: str):
         self.url = make_url(url)
         self.mysql = "mysql" in self.url.drivername
+        self._key = str(self.url)
+
+    async def _pool(self):
+        import asyncio
+        key = (self._key, id(asyncio.get_running_loop()))
+        pool = ClientDB._pools.get(key)
+        if pool is None:
+            if self.mysql:
+                import aiomysql
+                pool = await aiomysql.create_pool(host=self.url.host, port=self.url.port or 3306, user=self.url.username,
+                                                  password=self.url.password or "", db=self.url.database, charset="utf8mb4",
+                                                  autocommit=True, minsize=0, maxsize=3, pool_recycle=280)
+            else:
+                import asyncpg
+                pool = await asyncpg.create_pool(user=self.url.username, password=self.url.password, database=self.url.database,
+                                                 host=self.url.host, port=self.url.port or 5432, min_size=0, max_size=3)
+            ClientDB._pools[key] = pool
+        return pool
 
     async def fetch(self, sql: str, args: tuple = ()) -> List[Dict[str, Any]]:
+        pool = await self._pool()
         if self.mysql:
             import aiomysql
-            conn = await aiomysql.connect(host=self.url.host, port=self.url.port or 3306, user=self.url.username,
-                                          password=self.url.password or "", db=self.url.database, charset="utf8mb4")
-            try:
+            async with pool.acquire() as conn:
                 async with conn.cursor(aiomysql.DictCursor) as cur:
                     # no args -> pass None, or the driver treats every "%" (e.g. LIKE '%abc%') as a placeholder
                     await cur.execute(sql, args if args else None)
                     return list(await cur.fetchall())
-            finally:
-                conn.close()
-        import asyncpg
-        conn = await asyncpg.connect(user=self.url.username, password=self.url.password, database=self.url.database,
-                                     host=self.url.host, port=self.url.port or 5432)
-        try:
-            n = iter(range(1, 1000))
-            pg_sql = re.sub(r"%s", lambda _: f"${next(n)}", sql).replace("`", '"')
+        n = iter(range(1, 1000))
+        pg_sql = re.sub(r"%s", lambda _: f"${next(n)}", sql).replace("`", '"')
+        async with pool.acquire() as conn:
             return [dict(r) for r in await conn.fetch(pg_sql, *args)]
-        finally:
-            await conn.close()
+
+    async def _all_columns(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Every table's columns in ONE query, cached for COLUMNS_TTL seconds."""
+        import time
+        hit = ClientDB._columns.get(self._key)
+        if hit and time.time() - hit[0] < self.COLUMNS_TTL:
+            return hit[1]
+        schema = "DATABASE()" if self.mysql else "current_schema()"
+        extra = "extra" if self.mysql else "'' AS extra"
+        rows = await self.fetch(f"""SELECT table_name AS t, column_name AS name, data_type AS type, is_nullable AS nullable,
+                                          column_default AS dflt, {extra}
+                                   FROM information_schema.columns WHERE table_schema = {schema}
+                                   ORDER BY table_name, ordinal_position""")
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for r in rows:
+            r = {k.lower(): v for k, v in r.items()}
+            out.setdefault(r.pop("t"), []).append(r)
+        ClientDB._columns[self._key] = (time.time(), out)
+        return out
 
     async def columns(self, table: str) -> List[Dict[str, Any]]:
-        if self.mysql:
-            sql = """SELECT column_name AS name, data_type AS type, is_nullable AS nullable, column_default AS dflt, extra
-                     FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = %s ORDER BY ordinal_position"""
-        else:
-            sql = """SELECT column_name AS name, data_type AS type, is_nullable AS nullable, column_default AS dflt, '' AS extra
-                     FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = %s ORDER BY ordinal_position"""
-        rows = await self.fetch(sql, (table,))
-        return [{k.lower(): v for k, v in r.items()} for r in rows]
+        return list((await self._all_columns()).get(table, []))
 
 
 async def client_db(session: AsyncSession, client_id: int) -> Optional[ClientDB]:
@@ -431,7 +462,7 @@ async def which_tables_have(session: AsyncSession, client_id: int, text: str, ll
     # Several screens can share a table (a dashboard and the list). Name each table after its plainest list
     # screen: the one that joins the fewest other tables.
     screens = sorted(screens, key=lambda e: (len(e.related_tables or []), len(e.filters or [])))
-    seen, hits = set(), []
+    seen, parts = set(), []
     for e in screens:
         t = e.primary_table
         if not t or t in seen or not _IDENT.match(t):
@@ -440,16 +471,27 @@ async def which_tables_have(session: AsyncSession, client_id: int, text: str, ll
         if len(seen) > 80:
             break
         cols = [c["name"] for c in await db.columns(t)
-                if "name" in c["name"].lower() and not c["name"].lower().endswith("_id") and c["type"] in ("varchar", "char", "text")]
-        if not cols:
-            continue
-        where = " OR ".join(f"LOWER(`{c}`) LIKE LOWER(%s)" for c in cols[:3])
-        try:
-            rows = await db.fetch(f"SELECT `{cols[0]}` AS label FROM `{t}` WHERE {where} LIMIT 2", tuple(f"%{search}%" for _ in cols[:3]))
-        except Exception:
-            continue
-        if rows:
-            hits.append({"table": t, "screen": e, "label": rows[0]["label"]})
+                if "name" in c["name"].lower() and not c["name"].lower().endswith("_id") and c["type"] in ("varchar", "char", "text")
+                and _IDENT.match(c["name"])]
+        if cols:
+            parts.append((t, e, cols[:3]))
+    if not parts:
+        return {"search": search, "hits": []}
+    # ONE round trip for all tables (connections are limited on shared hosting)
+    sql = " UNION ALL ".join(
+        f"(SELECT %s AS t, CAST(`{cols[0]}` AS CHAR) AS label FROM `{t}` WHERE "
+        + " OR ".join(f"LOWER(`{c}`) LIKE LOWER(%s)" for c in cols) + " LIMIT 1)"
+        for t, _e, cols in parts)
+    args = []
+    for t, _e, cols in parts:
+        args += [t] + [f"%{search}%"] * len(cols)
+    try:
+        rows = await db.fetch(sql, tuple(args))
+    except Exception as ex:
+        logger.info(f"[CATALOG CRUD] name lookup failed: {ex}")
+        return {"search": search, "hits": []}
+    by_table = {t: e for t, e, _ in parts}
+    hits = [{"table": r["t"], "screen": by_table[r["t"]], "label": r["label"]} for r in rows if r["t"] in by_table]
     return {"search": search, "hits": hits}
 
 

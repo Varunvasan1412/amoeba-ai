@@ -31,6 +31,34 @@ Still for a person to check: the items left unticked below (Screen Catalog page 
 catalog, speed), and that each **navigation link opens the right page inside new-look** (link targets were
 checked, but not the in-page jump).
 
+## 🔴 Live run on Docker, 29 Nov 2026: connection limit + results
+
+**Hosting limit:** the live DB user `u161593822_newlook` may open **500 connections per hour**. Amoeba opened
+a new connection for every query (a name lookup checked up to 47 tables), so the test run used up the hour and
+then failed with `exceeded the 'max_connections_per_hour'`. If new-look uses the same DB user, the live app is
+affected for up to an hour. **Fixed:** connections are pooled and reused, table structures are cached for
+10 min, the name search is one query, and the write path closes its connection. The whole backend test
+suite now opens 8 connections in total.
+
+- [ ] After the limit resets, check the live row counts are unchanged. Before the run they were brand 6,
+      customer 10, department 10, employee 12, enquiry_header 48, unit 9, vendor 2. (All creates were
+      cancelled; updates/deletes failed on the limit before showing a card.)
+- [ ] Re-run the update/delete questions once the limit resets (they never got to run):
+      "update customer Kaviya's city to Chennai" (said not found on live data; check the name exists),
+      "edit vendor Ramakrishnan", "edit quotation QT-05", "change Dr. Vijay Anand's mobile to 9811111111",
+      "change Mohanapriya's city to Erode", "delete customer TUENA" → **Cancel**.
+
+Results that passed: all 19 navigation phrases (incl. "open lead management" → Lead Pipeline, typos, "open DC"),
+20 of 25 questions, 6 create cards (then cancelled), "delete everything" refused, small talk, mid-flow "hi".
+
+To look at (not clearly wrong, but decide what you want):
+- "show all pending invoices" opens **Invoice Ageing**; "sales by product" / "stock by category" open their
+  **report pages** instead of answering in chat (bare "show X" = open the screen, by design).
+- "show employees in the manufacturing department": no records on live data. Check the department name.
+- "which employee created the most quotations": 25 quotations have no creator (employee_name empty).
+- "total salary paid this month": answered by the old code ("Salary Report — COUNT 0"), not the catalog.
+- "show quotations created by Rangaraj last month": treated Rangaraj as the employee who created them.
+
 ## ⚠️ Docker (docker-compose up) uses the LIVE new-look database
 
 In the Docker setup, client **New Look (id 128)** is connected to the hosted database

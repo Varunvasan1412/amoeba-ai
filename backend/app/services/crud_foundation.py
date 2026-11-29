@@ -231,5 +231,7 @@ async def execute_crud_operation(operation: CrudOperation, client_id: int, user_
         # Note: the failure audit must be in a different transaction block or use the active session which wasn't rolled back (the engine.begin() rolled back the client db, not the app db)
         session.add(audit)
         await session.commit()
-        
+
         return False, f"Transaction Failed (Rolled Back): {e}"
+    finally:
+        await engine.dispose()  # close the client-DB connection; a per-call engine left open leaks connections

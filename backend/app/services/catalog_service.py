@@ -37,6 +37,25 @@ def _text(v, limit: int = 2000) -> Optional[str]:
     return str(v)[:limit]
 
 
+def menu_words(menu_path: Optional[str]) -> List[str]:
+    """The label users click in the app's menu ("CRM > Lead Management" -> "Lead Management"), minus counters
+    ("Job Card 2" -> "Job Card"). It's the strongest evidence of what users call a screen, so it must never be lost
+    when the AI writes a nicer name."""
+    if not menu_path:
+        return []
+    leaf = menu_path.split(">")[-1].strip()
+    leaf = re.sub(r"\(create form\)", "", leaf, flags=re.I)
+    leaf = re.sub(r"\s+\d+$", "", leaf).strip()
+    if not leaf or re.fullmatch(r"[\d\s]+", leaf) or ":" in leaf or len(leaf) > 40:
+        return []
+    return [leaf]
+
+
+def _with_menu_words(synonyms: List[str], menu_path: Optional[str], name: str) -> List[str]:
+    have = {w.lower() for w in synonyms} | {name.lower()}
+    return list(synonyms) + [w for w in menu_words(menu_path) if w.lower() not in have]
+
+
 def _join_url(base: str, rel: str) -> str:
     if not base:
         return "/" + rel.lstrip("/")
@@ -54,7 +73,8 @@ async def import_catalog(session: AsyncSession, client_id: int, labeled: Dict[st
         fields = dict(
             name=(_text(s.get("name")) or _text(s.get("menu_path")) or s["url"])[:200],
             description=_text(s.get("description")),
-            synonyms=[w for w in (s.get("synonyms") or []) if isinstance(w, str)][:20],
+            synonyms=_with_menu_words([w for w in (s.get("synonyms") or []) if isinstance(w, str)][:20],
+                                      _text(s.get("menu_path")), _text(s.get("name")) or ""),
             menu_path=_text(s.get("menu_path")),
             kind=s.get("kind") or "transaction",
             actions=s.get("actions") or ["navigate"],
@@ -256,7 +276,9 @@ async def route_message(session: AsyncSession, client_id: int, query: str, llm=N
     if decision.get("create") and chosen.kind != "form":
         chosen = await _sibling(session, client_id, chosen, want_form=True) or chosen
     elif not decision.get("create") and chosen.kind == "form":
-        chosen = await _sibling(session, client_id, chosen, want_form=False) or chosen
+        same_table = [e for e in cands if e.kind != "form" and e.primary_table == chosen.primary_table]
+        chosen = (max(same_table, key=lambda e: _score(query, e)) if same_table
+                  else await _sibling(session, client_id, chosen, want_form=False) or chosen)
     return {"action": "navigate", "entity": chosen, "candidates": names}
 
 

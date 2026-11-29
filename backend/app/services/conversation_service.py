@@ -243,9 +243,11 @@ async def process_conversation(
     if state.entity_name and state.current_step != "resolve_ambiguity":
         try:
              client_config = await db_session.get(ClientConfig, client_id)
-             engine = create_engine(client_config.db_connection_url)
-             inspector = inspect(engine)
-             if not inspector.has_table(state.entity_name):
+             # Cached table list via a pooled connection: a new engine per message (never disposed) used up
+             # shared-hosting connection limits ("exceeded max_connections_per_hour").
+             from app.services.catalog_crud import ClientDB
+             known_tables = await ClientDB(client_config.db_connection_url)._all_columns()
+             if state.entity_name not in known_tables:
                  print(f" [CRUD CONV] Table Validation Failed: {state.entity_name}")
                  error_msg = f"I'm sorry, the table '{state.entity_name}' does not exist in your database. Please try a different request."
                  await db_session.delete(state)
