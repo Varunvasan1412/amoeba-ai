@@ -59,7 +59,15 @@ To look at (not clearly wrong, but decide what you want):
 - "total salary paid this month": answered by the old code ("Salary Report — COUNT 0"), not the catalog.
 - "show quotations created by Rangaraj last month": treated Rangaraj as the employee who created them.
 
-## ⚠️ Docker (docker-compose up) uses the LIVE new-look database
+## ✅ Docker now uses the LOCAL new-look database (changed 29 Nov 2026)
+
+Client **New Look (id 128)** in Docker now reads `u161593822_upvc_master` on your local XAMPP MySQL
+(`host.docker.internal:3306`), the same database the local new-look site uses. Chat answers match the local
+pages (12 quotations), testing can't touch live data, and the hosting connection limit no longer applies.
+To switch back to the live database: run the saved `restore_client128_live_db.sql` against the Docker DB
+(`docker exec -i amoeba-db psql -U user -d amoeba < restore_client128_live_db.sql`), then restart the backend.
+
+## (history) Docker used the LIVE new-look database until 29 Nov
 
 In the Docker setup, client **New Look (id 128)** is connected to the hosted database
 `u161593822_newlook` on `srv1556.hstgr.io`, i.e. **real data**. Questions and navigation are safe
