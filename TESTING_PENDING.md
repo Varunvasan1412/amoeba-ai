@@ -256,8 +256,8 @@ update, delete, a data question, or small talk. The old keyword rules no longer 
       navigate or start something new.
 - [x] "hi" / "what can you do?" → a normal assistant reply, no navigation and no record flow.
 - [x] In **Assistant** mode (not Operations): "how many quotations do we have?" → 12.
-- [ ] Known limitation: when a name is found in several places, Amoeba asks you to **re-send with the type**.
-      It doesn't offer clickable choices yet.
+- [x] When a name is found in several places, Amoeba now shows **buttons** ("Customers (Dharshini)",
+      "Lead Pipeline (Dharshini)"); one click continues the same request. Checked in the real widget, 30 Nov 2026.
 
 ## 7. Clients WITHOUT a catalog (nothing should change)
 

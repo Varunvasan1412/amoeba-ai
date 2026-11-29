@@ -16,7 +16,7 @@ type ChatMessage = {
 };
 
 // Memoized Message Bubble for performance
-const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSwitchMode, onEdit, onEvent, onFeedback, onMeaning, darkMode }: { 
+const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSwitchMode, onEdit, onEvent, onFeedback, onMeaning, onPickType, darkMode }: { 
     msg: ChatMessage, 
     index: number,
     isLatest?: boolean,
@@ -24,6 +24,7 @@ const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSw
     onEvent?: (type: "crud_confirm" | "crud_cancel", label: string) => void,
     onFeedback?: (index: number, rating: "up" | "down", comment?: string) => Promise<boolean>,
     onMeaning?: (question: string, entityId: number, label: string) => void,
+    onPickType?: (question: string, action: string, entityId: number, label: string) => void,
     onSubmitForm?: (data: any) => void,
     onSwitchMode?: (mode: "assistant" | "operations") => void,
     onEdit?: (text: string, index: number) => void,
@@ -40,6 +41,7 @@ const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSw
   const crudConfirmation = msg.actions?.find(a => a.type === "crud_confirmation");
   const openPage = msg.actions?.find(a => a.type === "open_page");
   const meaningChoices = msg.actions?.find(a => a.type === "meaning_choices");
+  const typeChoices = msg.actions?.find(a => a.type === "record_type_choices");
   // feedback: null -> asked nothing yet; "down-open" -> typing a note; "up"/"down" -> sent
   const [feedback, setFeedback] = useState<null | "up" | "down" | "down-open">(null);
   const [feedbackNote, setFeedbackNote] = useState("");
@@ -349,6 +351,20 @@ const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSw
                         onClick={() => onMeaning(meaningChoices.payload.question, o.entity_id, o.label)}
                         className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
                             darkMode ? 'border-gray-600 text-gray-300 hover:bg-gray-800' : 'border-blue-200 text-blue-700 bg-blue-50 hover:bg-blue-100'}`}>
+                        {o.label}
+                    </button>
+                ))}
+            </div>
+        )}
+
+        {/* "Which one?": the named record exists in several places; one click continues the same request */}
+        {msg.role === "ai" && onPickType && isLatest && typeChoices?.payload?.options?.length > 0 && (
+            <div className="mt-1 self-start flex flex-col gap-1.5 w-full max-w-xs">
+                {typeChoices.payload.options.map((o: any) => (
+                    <button key={o.entity_id}
+                        onClick={() => onPickType(typeChoices.payload.question, typeChoices.payload.action, o.entity_id, o.label)}
+                        className={`text-left px-3 py-2 rounded-lg text-xs font-medium border transition-colors ${
+                            darkMode ? 'border-gray-600 text-gray-200 hover:bg-gray-800' : 'border-blue-200 text-blue-800 bg-blue-50 hover:bg-blue-100'}`}>
                         {o.label}
                     </button>
                 ))}
@@ -1225,6 +1241,17 @@ export default function ChatWidget() {
         }
     }, [isConnected, chatMode, currentApiKey, currentSessionId, sources]);
 
+    /* "Which one?" pick: re-send the same request with the chosen record type */
+    const handlePickType = useCallback((question: string, action: string, entityId: number, label: string) => {
+        pendingNewAIMessage.current = true;
+        setMessages((prev) => [...prev, { role: "user" as const, text: `${question} (${label})` }]);
+        if (socketRef.current && isConnected) {
+            socketRef.current.send(JSON.stringify({ text: question, record_entity_id: entityId, record_action: action,
+                                                    mode: chatMode, api_key: currentApiKey, session_id: currentSessionId, sources }));
+            setIsTyping(true);
+        }
+    }, [isConnected, chatMode, currentApiKey, currentSessionId, sources]);
+
     /* Confirm / cancel a staged create, update or delete (the backend executes it on crud_confirm) */
     const handleCrudEvent = useCallback((type: "crud_confirm" | "crud_cancel", label: string) => {
         pendingNewAIMessage.current = true;
@@ -1486,6 +1513,7 @@ export default function ChatWidget() {
                       onEvent={handleCrudEvent}
                       onFeedback={handleFeedback}
                       onMeaning={handleMeaning}
+                      onPickType={handlePickType}
                       darkMode={darkMode}
                     />
                   </div>

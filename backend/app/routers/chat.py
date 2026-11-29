@@ -1364,6 +1364,18 @@ async def websocket_endpoint(
                                         await local_session.delete(pending)
                                         await local_session.commit()
                                         pending = None
+                                    picked_entity = None
+                                    if p.get("record_entity_id") and str(p.get("record_entity_id")).isdigit():
+                                        # A "which one?" button: same request, with the record type the user picked.
+                                        from app.models.catalog import CatalogEntity as _CE
+                                        picked_entity = await local_session.get(_CE, int(p["record_entity_id"]))
+                                        if picked_entity is None or picked_entity.client_id != cat_client:
+                                            picked_entity = None
+                                    if picked_entity is not None:
+                                        cat_route = {"action": p.get("record_action") if p.get("record_action") in ("update", "delete") else "update",
+                                                     "entity": picked_entity, "picked": True, "candidates": []}
+                                        print(f"🧭 [CATALOG] picked '{picked_entity.name}' for '{user_text[:60]}'", flush=True)
+                                        pending = "picked"  # skip the follow-up check and the router below
                                     if pending is None:
                                         # Follow-ups and corrections ("no, I meant the ones with money due", "only for
                                         # Erode", "and last month?") are answered together with the previous question.
@@ -1419,7 +1431,7 @@ async def websocket_endpoint(
                                     from app.services.intent_service import resolve_crud_intent
                                     from app.services.conversation_service import process_conversation
                                     
-                                    if cat_route and cat_route["action"] in ("update", "delete"):
+                                    if cat_route and cat_route["action"] in ("update", "delete") and not cat_route.get("picked"):
                                         # Check the router's table against the data: is the named record really there?
                                         # "increase Mohanapriya's salary" -> employee (router right, she's there);
                                         # "change Dharshini's mobile" -> she's a customer and a lead -> ask.
@@ -1435,15 +1447,20 @@ async def websocket_endpoint(
                                             print(f"🧭 [CATALOG] '{found['search']}' found only in {hits[0]['table']}", flush=True)
                                         else:
                                             who = found["search"] or "that record"
+                                            ask_actions = []
                                             if hits:
-                                                kinds = " or the ".join(f"**{h['screen'].name}** ({h['label']})" for h in hits[:4])
-                                                ask = f"I found \"{who}\" in more than one place. Do you mean the {kinds}? Please say it again with the type, e.g. \"{cat_route['action']} {hits[0]['screen'].name.lower()} {who} ...\"."
+                                                ask = f"I found \"{who}\" in more than one place. Which one do you mean?"
+                                                # one click continues the same request with that record type
+                                                ask_actions = [{"type": "record_type_choices", "payload": {
+                                                    "question": user_text, "action": cat_route["action"],
+                                                    "options": [{"entity_id": h["screen"].id, "label": f"{h['screen'].name} ({h['label']})"}
+                                                                for h in hits[:4]]}}]
                                             else:
                                                 ask = f"I couldn't find \"{who}\". Which kind of record is it (for example customer, employee or vendor)?"
-                                            ai_msg = ChatMessage(role="ai", content=ask, actions=[], client_id=client_id, session_id=s_id)
+                                            ai_msg = ChatMessage(role="ai", content=ask, actions=ask_actions, client_id=client_id, session_id=s_id)
                                             local_session.add(ai_msg)
                                             await local_session.commit()
-                                            await websocket.send_json({"text": ask, "actions": [], "type": "chat_response"})
+                                            await websocket.send_json({"text": ask, "actions": ask_actions, "type": "chat_response"})
                                             await websocket.send_json({"type": "done", "session_id": s_id})
                                             return
                                     if cat_route and cat_route["action"] in ("create", "update", "delete") and cat_route.get("entity"):
