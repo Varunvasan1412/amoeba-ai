@@ -74,7 +74,8 @@ def check_sql(sql: str, allowed: Set[str], dialect: str) -> str:
 
 
 # ------------------------------------------------------------------ context
-async def _context(session: AsyncSession, client_id: int, db: ClientDB, question: str, hint_table: Optional[str]):
+async def _context(session: AsyncSession, client_id: int, db: ClientDB, question: str, hint_table: Optional[str],
+                   forced_entity_id: Optional[int] = None):
     screens = await catalog_service.shortlist(session, client_id, question, k=6)
     if hint_table:
         extra = (await session.execute(select(CatalogEntity).where(
@@ -136,20 +137,80 @@ async def _context(session: AsyncSession, client_id: int, db: ClientDB, question
     # the app's own label ("Pending Invoice" in its menu/links) beats words the AI wrote for another screen
     by_app = [s for s in hits if any(says(w) for w in catalog_service.menu_words(s.menu_path) + [s.name])]
     pick = by_app or hits
+
+    # ---- one phrase, several meanings ("pending invoices" = Invoice page AND Invoice Ageing): answer with the best
+    # one, offer the others as "Did you mean" buttons, and learn the client's preferred meaning from the clicks.
+    defs = {}
+    for s in hits:
+        defs.setdefault((s.primary_table, tuple(s.filters or [])), s)
+    phrase = None
+    alternatives: List[CatalogEntity] = []
+    if len(defs) >= 2:
+        matched = [w for s in hits for w in [s.name] + list(s.synonyms or []) + catalog_service.menu_words(s.menu_path) if says(w)]
+        phrase = re.sub(r"s$", "", max(matched, key=len).lower().strip()) if matched else None
+        chosen = None
+        if forced_entity_id is not None:
+            chosen = next((s for s in defs.values() if s.id == forced_entity_id), None)
+        if chosen is None and phrase:
+            learned_id = await learned_meaning(session, client_id, phrase)
+            chosen = next((s for s in defs.values() if s.id == learned_id), None)
+        if chosen is not None:
+            pick = [chosen]
+        primary_def = (pick[0].primary_table, tuple(pick[0].filters or [])) if len({(s.primary_table, tuple(s.filters or [])) for s in pick}) == 1 else None
+        alternatives = [s for d, s in defs.items() if d != primary_def][:MAX_ALTERNATIVES]
+    elif forced_entity_id is not None:
+        pick = [s for s in hits if s.id == forced_entity_id] or pick
     # only when ONE screen is named: "job cards in cutting" names two (Job Card, Cutting) -> let the question decide.
     # Another screen counts as mentioned by its own name even if that's one word ("Cutting").
     if len({(s.primary_table, tuple(s.filters or [])) for s in pick}) == 1:
         cand = max(pick, key=lambda s: catalog_service._score(question, s))
         others = [s for s in screens if s.kind != "form" and (s.primary_table, tuple(s.filters or [])) != (cand.primary_table, tuple(cand.filters or []))
                   and any(len(w) >= 4 and re.search(rf"\b{re.escape(w.lower())}s?\b", ql) for w in [s.name] + catalog_service.menu_words(s.menu_path))]
-        if not others:
+        if not others or alternatives:
             named = cand
     if named is not None:
-        conds = [f for f in (named.filters or []) if not _DATE_LITERAL.search(f)]
-        # captured conditions use the page's own table aliases (`eh`.`col`): show them as plain columns
-        conds = [re.sub(r"`?\w+`?\.(`?\w+`?)", r"\1", c) for c in conds]
-        named = {"screen": named.name, "main_table": named.primary_table, "conditions": conds}
-    return tables, schema, ctx_links, ctx_screens, named
+        named_by = [w for w in [named.name] + list(named.synonyms or []) + catalog_service.menu_words(named.menu_path) if says(w)]
+        named = {"screen": named.name, "main_table": named.primary_table, "conditions": plain_conditions(named), "entity_id": named.id,
+                 "named_by_the_words": max(named_by, key=len) if named_by else named.name}
+    meanings = {"phrase": phrase, "alternatives": alternatives} if alternatives and named else None
+    return tables, schema, ctx_links, ctx_screens, named, meanings
+
+
+def plain_conditions(e: CatalogEntity) -> List[str]:
+    """A screen's recorded conditions without fixed dates and without the page's own table aliases."""
+    conds = [f for f in (e.filters or []) if not _DATE_LITERAL.search(f)]
+    return [re.sub(r"`?\w+`?\.(`?\w+`?)", r"\1", c) for c in conds]
+
+
+LEARN_AFTER = 3        # the same pick this many times in a row becomes the client's default meaning
+MAX_ALTERNATIVES = 2
+
+
+async def learned_meaning(session: AsyncSession, client_id: int, phrase: str) -> Optional[int]:
+    """The screen this client's users chose for `phrase` the last LEARN_AFTER times in a row, if any."""
+    from app.models.catalog import MeaningChoice
+    rows = (await session.execute(select(MeaningChoice.entity_id).where(
+        MeaningChoice.client_id == client_id, MeaningChoice.phrase == phrase)
+        .order_by(MeaningChoice.id.desc()).limit(LEARN_AFTER))).scalars().all()
+    return rows[0] if len(rows) == LEARN_AFTER and len(set(rows)) == 1 else None
+
+
+async def remember_choice(session: AsyncSession, client_id: int, phrase: str, entity_id: int) -> None:
+    from app.models.catalog import MeaningChoice
+    session.add(MeaningChoice(client_id=client_id, phrase=phrase, entity_id=entity_id))
+    await session.commit()
+
+
+async def count_records(db: ClientDB, e: CatalogEntity, dialect: str) -> Optional[int]:
+    """How many records a screen shows, straight from its recorded definition (no AI call)."""
+    where = " AND ".join(f"({c})" for c in plain_conditions(e)) or "1=1"
+    try:
+        safe = check_sql(f"SELECT COUNT(*) AS n FROM `{e.primary_table}` WHERE {where}", {e.primary_table}, dialect)
+        rows = await db.fetch(safe)
+        return int(list(rows[0].values())[0]) if rows else None
+    except Exception as ex:
+        logger.info(f"[CATALOG REPORT] alternative count failed for {e.name}: {ex}")
+        return None
 
 
 _SQL_PROMPT = """You answer business questions by writing ONE read-only {dialect} SELECT query.
@@ -164,7 +225,8 @@ lookup tables can contain duplicate rows, and a plain COUNT(*) would count a rec
 IF "the_user_named_this_screen" is given, the user means exactly the records that screen shows, so the answer
 matches what they see on it: select FROM its main_table and apply ALL its conditions. You may join other tables for
 names or amounts and add conditions the question asks for (a customer, a period), but never count or list a
-different set of records.
+different set of records. The words that named the screen ("named_by_the_words", e.g. "pending invoice") are just its
+name: they are NOT an extra condition ("pending" there does not mean "with a balance").
 Otherwise, when several tables could answer, prefer the table dedicated to the document the user names (an invoice
 table for invoice amounts, a receipt table for receipts) and its own amount columns.
 Add a date condition ONLY when the question names a time period ("this month", "last week", "in 2026", "today").
@@ -173,13 +235,16 @@ Return JSON: {{"sql": "...", "title": "short title for the result", "explanation
 If the question cannot be answered from these tables, return {{"sql": null, "explanation": "why"}}."""
 
 
-async def answer(session: AsyncSession, client_id: int, question: str, hint_table: Optional[str] = None, llm=None) -> Optional[Dict[str, Any]]:
+async def answer(session: AsyncSession, client_id: int, question: str, hint_table: Optional[str] = None, llm=None,
+                 meaning_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """Returns {"title", "explanation", "sql", "rows"} or None if the catalog path can't answer."""
     db = await client_db(session, client_id)
     if db is None:
         return None
     dialect = "mysql" if db.mysql else "postgres"
-    tables, schema, links, screens, named = await _context(session, client_id, db, question, hint_table)
+    tables, schema, links, screens, named, meanings = await _context(session, client_id, db, question, hint_table, meaning_id)
+    if meaning_id is not None and meanings and meanings.get("phrase") and named and named.get("entity_id") == meaning_id:
+        await remember_choice(session, client_id, meanings["phrase"], meaning_id)  # the user picked this meaning
     if not tables:
         return None
     llm = llm or await catalog_service.client_llm(session, client_id)
@@ -208,8 +273,15 @@ async def answer(session: AsyncSession, client_id: int, question: str, hint_tabl
         try:
             safe = check_sql(plan["sql"], set(tables), dialect)
             rows = await db.fetch(safe)
-            return {"title": plan.get("title") or "Result", "explanation": plan.get("explanation") or "", "sql": safe,
-                    "rows": [{k: _plain(v) for k, v in r.items()} for r in rows]}
+            out = {"title": plan.get("title") or "Result", "explanation": plan.get("explanation") or "", "sql": safe,
+                   "rows": [{k: _plain(v) for k, v in r.items()} for r in rows]}
+            if meanings:
+                alts = []
+                for alt in meanings["alternatives"]:
+                    n = await count_records(db, alt, dialect)
+                    alts.append({"entity_id": alt.id, "label": alt.name, "count": n})
+                out["meanings"] = {"phrase": meanings["phrase"], "used": named.get("screen"), "alternatives": alts}
+            return out
         except UnsafeSQL as e:
             last_err = f"rejected by safety check: {e}"
         except Exception as e:

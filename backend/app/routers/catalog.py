@@ -191,3 +191,38 @@ async def update_feedback(feedback_id: int, patch: FeedbackPatch, session: Async
     session.add(row)
     await session.commit()
     return row
+
+
+# ---------------------------------------------------------------- learned meanings ("Did you mean" clicks)
+from app.models.catalog import MeaningChoice  # noqa: E402
+
+
+@router.get("/meanings")
+async def list_meanings(client_id: int = Query(...), session: AsyncSession = Depends(get_session),
+                        admin=Depends(get_current_active_admin)):
+    """Per phrase: how often users picked each screen, and the default it has learned (if any)."""
+    from app.services.catalog_report import learned_meaning, LEARN_AFTER
+    rows = (await session.execute(select(MeaningChoice).where(MeaningChoice.client_id == client_id)
+                                  .order_by(MeaningChoice.id.desc()))).scalars().all()
+    names = {e.id: e.name for e in (await session.execute(select(CatalogEntity).where(CatalogEntity.client_id == client_id))).scalars()}
+    out = {}
+    for r in rows:
+        p = out.setdefault(r.phrase, {"phrase": r.phrase, "picks": {}, "last_pick": r.created_at})
+        p["picks"][names.get(r.entity_id, f"#{r.entity_id}")] = p["picks"].get(names.get(r.entity_id, f"#{r.entity_id}"), 0) + 1
+    for p in out.values():
+        d = await learned_meaning(session, client_id, p["phrase"])
+        p["learned_default"] = names.get(d) if d else None
+        p["learn_after"] = LEARN_AFTER
+    return list(out.values())
+
+
+@router.delete("/meanings")
+async def forget_meaning(client_id: int = Query(...), phrase: str = Query(...), session: AsyncSession = Depends(get_session),
+                         admin=Depends(get_current_active_admin)):
+    """Forget what users chose for a phrase: Amoeba goes back to its own best guess and asks again."""
+    rows = (await session.execute(select(MeaningChoice).where(
+        MeaningChoice.client_id == client_id, MeaningChoice.phrase == phrase))).scalars().all()
+    for r in rows:
+        await session.delete(r)
+    await session.commit()
+    return {"forgotten": len(rows)}

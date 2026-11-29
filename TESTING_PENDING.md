@@ -31,6 +31,15 @@ Still for a person to check: the items left unticked below (Screen Catalog page 
 catalog, speed), and that each **navigation link opens the right page inside new-look** (link targets were
 checked, but not the in-page jump).
 
+## ✅ New (30 Nov 2026): "Did you mean" + learning each client's meaning
+
+When the same words name several screens with different records ("pending invoices" = Invoice page AND
+Invoice Ageing), Amoeba answers with its best guess and shows **Did you mean: [other screen (count)]**.
+One click answers with that meaning. After users pick the same screen **3 times in a row**, it becomes that
+client's default (the other meaning stays one click away). Admin → Screen Catalog → **Learned meanings**:
+see what was learned, **Forget** to reset. Learned per client; nothing changes for other clients.
+- [ ] Try in new-look: "how many pending invoices?" → 4, click "Invoice Ageing (3)" → 3.
+
 ## ✅ New (29 Nov 2026): report answers in chat + "wrong answer" feedback
 
 - Asking for a **report screen** ("show all pending invoices", "sales by product") now answers in chat with

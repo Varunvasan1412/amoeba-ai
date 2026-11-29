@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlmodel import SQLModel, select
 
-from app.models.catalog import CatalogEntity, CatalogLink
+from app.models.catalog import CatalogEntity, CatalogLink, MeaningChoice, AnswerFeedback
 from app.services import catalog_service
 from app.services.llm_provider_factory import make_openai_chat
 
@@ -50,7 +50,7 @@ async def make_db():
     """Fresh in-memory catalog DB loaded from the trace output (created inside the caller's event loop)."""
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all, tables=[CatalogEntity.__table__, CatalogLink.__table__])
+        await conn.run_sync(SQLModel.metadata.create_all, tables=[CatalogEntity.__table__, CatalogLink.__table__, MeaningChoice.__table__, AnswerFeedback.__table__])
     maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with maker() as s:
         labeled = json.loads((OUT / "catalog_labeled.json").read_text(encoding="utf-8"))

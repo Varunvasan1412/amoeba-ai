@@ -3,7 +3,7 @@ import { useAdmin } from '../../context/AdminContext';
 import { apiFetch } from '../../utils/api';
 import { toast } from 'react-toastify';
 import {
-  BookOpen, Check, X, Pencil, RefreshCcw, Search, Upload, Sparkles, Link2, ArrowRight, Loader2, Wand2, ThumbsDown,
+  BookOpen, Check, X, Pencil, RefreshCcw, Search, Upload, Sparkles, Link2, ArrowRight, Loader2, Wand2, ThumbsDown, Brain,
 } from 'lucide-react';
 
 // ---------------------------------------------------------------- types (mirror backend/app/models/catalog.py)
@@ -45,7 +45,15 @@ interface FeedbackRow {
   created_at: string;
 }
 
-type Tab = 'screens' | 'links' | 'feedback';
+interface LearnedMeaning {
+  phrase: string;
+  picks: Record<string, number>;
+  learned_default: string | null;
+  learn_after: number;
+  last_pick: string;
+}
+
+type Tab = 'screens' | 'links' | 'feedback' | 'meanings';
 type StatusFilter = 'all' | 'draft' | 'approved' | 'rejected';
 
 const badge = (text: string, tone: 'green' | 'amber' | 'red' | 'gray' | 'blue') => {
@@ -70,6 +78,7 @@ const CatalogReviewPage: React.FC = () => {
   const [links, setLinks] = useState<CatalogLinkRow[]>([]);
   const [feedback, setFeedback] = useState<FeedbackRow[]>([]);
   const [showReviewed, setShowReviewed] = useState(false);
+  const [meanings, setMeanings] = useState<LearnedMeaning[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -107,10 +116,11 @@ const CatalogReviewPage: React.FC = () => {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [e, l, f] = await Promise.all([
+      const [e, l, f, m] = await Promise.all([
         apiFetch(`/catalog/entities?client_id=${clientId}`),
         apiFetch(`/catalog/links?client_id=${clientId}`),
         apiFetch(`/catalog/feedback?client_id=${clientId}&rating=down`),
+        apiFetch(`/catalog/meanings?client_id=${clientId}`),
       ]);
       const ed = await e.json();
       const ld = await l.json();
@@ -118,6 +128,8 @@ const CatalogReviewPage: React.FC = () => {
       setEntities(Array.isArray(ed) ? ed : []);
       setLinks(Array.isArray(ld) ? ld : []);
       setFeedback(Array.isArray(fd) ? fd : []);
+      const md = await m.json();
+      setMeanings(Array.isArray(md) ? md : []);
     } catch (err) {
       console.error('Failed to load catalog', err);
       toast.error('Could not load the catalog');
@@ -196,6 +208,14 @@ const CatalogReviewPage: React.FC = () => {
     else toast.error('Save failed');
   };
   const newFeedback = feedback.filter(x => x.status === 'new').length;
+
+  const forgetMeaning = async (phrase: string) => {
+    const res = await apiFetch(`/catalog/meanings?client_id=${clientId}&phrase=${encodeURIComponent(phrase)}`, { method: 'DELETE' });
+    if (res.ok) {
+      setMeanings(prev => prev.filter(x => x.phrase !== phrase));
+      toast.success(`Forgot "${phrase}". Amoeba will use its own best guess and offer the choices again.`);
+    } else toast.error('Could not forget it');
+  };
 
   // ---------------------------------------------------------------- try a phrase
   const tryPhrase = async (ev: React.FormEvent) => {
@@ -400,16 +420,17 @@ const CatalogReviewPage: React.FC = () => {
       {/* Tabs + filters */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex gap-1 bg-gray-100 p-1 rounded-lg w-fit">
-          {(['screens', 'links', 'feedback'] as Tab[]).map(t => (
+          {(['screens', 'links', 'feedback', 'meanings'] as Tab[]).map(t => (
             <button key={t} onClick={() => setTab(t)}
               className={`px-4 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5 ${tab === t ? 'bg-white shadow-sm text-gray-900' : 'text-gray-500 hover:text-gray-700'}`}>
-              {t === 'screens' ? <BookOpen className="w-4 h-4" /> : t === 'links' ? <Link2 className="w-4 h-4" /> : <ThumbsDown className="w-4 h-4" />}
+              {t === 'screens' ? <BookOpen className="w-4 h-4" /> : t === 'links' ? <Link2 className="w-4 h-4" /> : t === 'feedback' ? <ThumbsDown className="w-4 h-4" /> : <Brain className="w-4 h-4" />}
               {t === 'screens' ? `Screens (${entities.length})` : t === 'links' ? `Table links (${allLinks ? links.length : relevantLinks.length})`
-                : <>Wrong answers {newFeedback > 0 && <span className="ml-1 px-1.5 rounded-full bg-red-600 text-white text-[11px]">{newFeedback}</span>}</>}
+                : t === 'feedback' ? <>Wrong answers {newFeedback > 0 && <span className="ml-1 px-1.5 rounded-full bg-red-600 text-white text-[11px]">{newFeedback}</span>}</>
+                : `Learned meanings (${meanings.length})`}
             </button>
           ))}
         </div>
-        <div className={`flex flex-wrap items-center gap-2 ${tab === 'feedback' ? 'hidden' : ''}`}>
+        <div className={`flex flex-wrap items-center gap-2 ${tab === 'feedback' || tab === 'meanings' ? 'hidden' : ''}`}>
           <select value={statusFilter} onChange={e => setStatusFilter(e.target.value as StatusFilter)}
             className="px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white">
             <option value="all">All statuses</option>
@@ -474,6 +495,38 @@ const CatalogReviewPage: React.FC = () => {
 
       {loading ? (
         <div className="p-12 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-gray-400" /></div>
+      ) : tab === 'meanings' ? (
+        <div className="space-y-3">
+          <p className="text-sm text-gray-500 max-w-3xl">When the same words fit several screens ("pending invoices"), Amoeba answers with
+            its best guess and offers the others as <b>Did you mean</b> buttons. When users pick the same screen
+            {' '}{meanings[0]?.learn_after ?? 3} times in a row, that becomes the default for this client. <b>Forget</b> resets a phrase.</p>
+          {meanings.length === 0 ? (
+            <div className="bg-white p-12 rounded-xl border border-dashed border-gray-300 text-center text-gray-500">
+              Nothing learned yet. Choices appear here once users click "Did you mean" in the chat.
+            </div>
+          ) : (
+            <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 text-left text-xs font-bold text-gray-500 uppercase">
+                  <tr><th className="px-4 py-3">Users say</th><th className="px-4 py-3">They picked</th>
+                      <th className="px-4 py-3">Default now</th><th className="px-4 py-3 text-right">Actions</th></tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {meanings.map(m => (
+                    <tr key={m.phrase} className="hover:bg-gray-50">
+                      <td className="px-4 py-3 font-semibold">"{m.phrase}"</td>
+                      <td className="px-4 py-3 text-xs">{Object.entries(m.picks).map(([k, v]) => <div key={k}>{k}: {v}×</div>)}</td>
+                      <td className="px-4 py-3">{m.learned_default ? badge(m.learned_default, 'green') : <span className="text-xs text-gray-400">not decided yet (Amoeba's best guess)</span>}</td>
+                      <td className="px-4 py-3 text-right">
+                        <button onClick={() => forgetMeaning(m.phrase)} className="px-3 py-1.5 rounded-lg border border-gray-200 text-xs font-medium hover:bg-gray-50">Forget</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       ) : tab === 'feedback' ? (
         <div className="space-y-3">
           <div className="flex items-center justify-between">

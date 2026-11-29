@@ -498,6 +498,7 @@ async def execute_read_pipeline(
     websocket: WebSocket,
     extra_actions: list = None,
     catalog_only: bool = False,
+    meaning_id: int = None,
 ):
     """extra_actions: added to a catalog answer (e.g. an "Open page" button).
     catalog_only: return False instead of running the legacy pipeline when the catalog can't answer."""
@@ -513,7 +514,7 @@ async def execute_read_pipeline(
     from app.services import catalog_service
     if await catalog_service.has_catalog(local_session, int(client_id)):
         from app.services.catalog_report import answer as catalog_answer
-        rep = await catalog_answer(local_session, int(client_id), user_text, hint_table=table_name)
+        rep = await catalog_answer(local_session, int(client_id), user_text, hint_table=table_name, meaning_id=meaning_id)
         if rep and rep.get("rows") is not None:
             rows, title = rep["rows"], rep.get("title") or friendly_name
             print(f"📊 [CATALOG REPORT] {len(rows)} row(s): {rep['sql'][:200]}", flush=True)
@@ -529,6 +530,14 @@ async def execute_read_pipeline(
             if rep.get("explanation"):
                 response_text += f"\n\n_{rep['explanation']}_"
             actions_list.extend(extra_actions or [])
+            m = rep.get("meanings")
+            if m and m.get("alternatives"):
+                # "Did you mean": the same phrase also names other screens; one click re-answers with that meaning
+                actions_list.append({"type": "meaning_choices", "payload": {
+                    "question": user_text, "used": m.get("used"),
+                    "options": [{"entity_id": a["entity_id"],
+                                 "label": a["label"] + (f" ({a['count']})" if a.get("count") is not None else "")}
+                                for a in m["alternatives"]]}})
             actions_list.append({"type": "query_insight", "payload": {"engine": "catalog", "engine_label": "🧭 Catalog", "table": title}})
             ai_msg = ChatMessage(role="ai", content=response_text, actions=actions_list, client_id=client_id, session_id=s_id)
             local_session.add(ai_msg)
@@ -1002,6 +1011,11 @@ async def websocket_endpoint(
                                 p = json.loads(data_str)
                                 user_text = p.get("text", "")
                                 mode = p.get("mode", "assistant")
+                                if p.get("meaning_id") and str(client_context_id).isdigit():
+                                    # a "Did you mean" button: answer the same question with the chosen meaning
+                                    await execute_read_pipeline("", "", user_text, int(client_context_id), s_id, local_session,
+                                                                websocket, meaning_id=int(p["meaning_id"]))
+                                    return
                                 view_mode = p.get("view_mode", "table")
                                 is_edit = p.get("is_edit", False)
                                 # history_context: list of {role, content} to restore on edit

@@ -79,3 +79,15 @@ class AnswerFeedback(SQLModel, table=True):
     comment: Optional[str] = None
     status: str = Field(default="new", index=True)                          # new | reviewed
     created_at: datetime = Field(default_factory=_now, sa_column=Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP")))
+
+
+class MeaningChoice(SQLModel, table=True):
+    """A user picked which screen a phrase meant ("pending invoices" -> Invoice Ageing) from the "Did you mean"
+    buttons. After the same pick LEARN_AFTER times in a row, that screen becomes this client's default."""
+    __tablename__ = "meaning_choice"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    client_id: int = Field(index=True)
+    phrase: str = Field(index=True)          # normalised: "pending invoice"
+    entity_id: int                            # the CatalogEntity the user chose
+    created_at: datetime = Field(default_factory=_now, sa_column=Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP")))

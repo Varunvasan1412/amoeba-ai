@@ -16,13 +16,14 @@ type ChatMessage = {
 };
 
 // Memoized Message Bubble for performance
-const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSwitchMode, onEdit, onEvent, onFeedback, darkMode }: { 
+const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSwitchMode, onEdit, onEvent, onFeedback, onMeaning, darkMode }: { 
     msg: ChatMessage, 
     index: number,
     isLatest?: boolean,
     onSelect?: (val: string, index?: number, sendValue?: string) => void, 
     onEvent?: (type: "crud_confirm" | "crud_cancel", label: string) => void,
     onFeedback?: (index: number, rating: "up" | "down", comment?: string) => Promise<boolean>,
+    onMeaning?: (question: string, entityId: number, label: string) => void,
     onSubmitForm?: (data: any) => void,
     onSwitchMode?: (mode: "assistant" | "operations") => void,
     onEdit?: (text: string, index: number) => void,
@@ -38,6 +39,7 @@ const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSw
   // create/update/delete cards: Confirm must send the staged operation's confirm event, not the word "Yes"
   const crudConfirmation = msg.actions?.find(a => a.type === "crud_confirmation");
   const openPage = msg.actions?.find(a => a.type === "open_page");
+  const meaningChoices = msg.actions?.find(a => a.type === "meaning_choices");
   // feedback: null -> asked nothing yet; "down-open" -> typing a note; "up"/"down" -> sent
   const [feedback, setFeedback] = useState<null | "up" | "down" | "down-open">(null);
   const [feedbackNote, setFeedbackNote] = useState("");
@@ -336,6 +338,21 @@ const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSw
             >
                 <ExternalLink size={12} /> {openPage.payload.label || "Open page"}
             </button>
+        )}
+
+        {/* "Did you mean": the same words also name other screens; one click answers with that meaning instead */}
+        {msg.role === "ai" && onMeaning && meaningChoices?.payload?.options?.length > 0 && (
+            <div className="mt-1 self-start flex flex-wrap items-center gap-1.5 max-w-xs">
+                <span className="text-[11px] text-gray-500">Did you mean:</span>
+                {meaningChoices.payload.options.map((o: any) => (
+                    <button key={o.entity_id}
+                        onClick={() => onMeaning(meaningChoices.payload.question, o.entity_id, o.label)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                            darkMode ? 'border-gray-600 text-gray-300 hover:bg-gray-800' : 'border-blue-200 text-blue-700 bg-blue-50 hover:bg-blue-100'}`}>
+                        {o.label}
+                    </button>
+                ))}
+            </div>
         )}
 
         {/* Was this answer right? Wrong answers are saved for the admin to review. */}
@@ -1197,6 +1214,17 @@ export default function ChatWidget() {
         }
     }, [messages, currentApiKey, currentSessionId]);
 
+    /* "Did you mean" pick: ask the same question again with the chosen meaning (the backend learns from it) */
+    const handleMeaning = useCallback((question: string, entityId: number, label: string) => {
+        pendingNewAIMessage.current = true;
+        setMessages((prev) => [...prev, { role: "user" as const, text: `${question} (${label.replace(/\s*\(\d+\)$/, "")})` }]);
+        if (socketRef.current && isConnected) {
+            socketRef.current.send(JSON.stringify({ text: question, meaning_id: entityId, mode: chatMode,
+                                                    api_key: currentApiKey, session_id: currentSessionId, sources }));
+            setIsTyping(true);
+        }
+    }, [isConnected, chatMode, currentApiKey, currentSessionId, sources]);
+
     /* Confirm / cancel a staged create, update or delete (the backend executes it on crud_confirm) */
     const handleCrudEvent = useCallback((type: "crud_confirm" | "crud_cancel", label: string) => {
         pendingNewAIMessage.current = true;
@@ -1457,6 +1485,7 @@ export default function ChatWidget() {
                       onEdit={handleEdit}
                       onEvent={handleCrudEvent}
                       onFeedback={handleFeedback}
+                      onMeaning={handleMeaning}
                       darkMode={darkMode}
                     />
                   </div>
