@@ -295,9 +295,9 @@ export default function SystemHealth() {
 
     const navigateToSource = (warning: any) => {
         if (warning.type === 'navigation_missing_table' || warning.type === 'duplicate_label') {
-            navigate(`/admin/routes`);
+            navigate(`/admin/catalog`);
         } else if (warning.type === 'semantic_conflict') {
-            navigate(`/admin/semantic`);
+            navigate(`/admin/catalog`);
         }
     };
 

@@ -49,34 +49,6 @@ export default function AdminDashboard() {
 
   const cards = [
     {
-      title: "Setup Wizard",
-      description: "Step-by-step guide to connect your ERP, map business names, and launch.",
-      icon: Rocket,
-      to: "/admin/wizard",
-      color: "blue",
-      highlight: !onboardingCompleted,
-      permission: "access_wizard",
-      featureKey: "feature_wizard_enabled"
-    },
-    {
-      title: "Relationship Governance",
-      description: "Govern how different data sources link together and manage join paths.",
-      icon: Shield,
-      to: "/admin/relationships",
-      color: "red",
-      permission: "access_relationships",
-      featureKey: "feature_relationships_enabled"
-    },
-    {
-      title: "Semantic Graph",
-      description: "Map technical columns to easy-to-understand labels for the AI.",
-      icon: Database,
-      to: "/admin/semantic",
-      color: "emerald",
-      permission: "access_semantic",
-      featureKey: "feature_semantic_enabled"
-    },
-    {
       title: "Reports & Views",
       description: "Build beautiful SQL-free reports and manage your saved data library.",
       icon: LayoutTemplate,
@@ -86,28 +58,10 @@ export default function AdminDashboard() {
       featureKey: "feature_reports_enabled"
     },
     {
-      title: "Intelligent Routing",
-      description: "Map conversational intents and modules to specific ERP tables.",
-      icon: Map,
-      to: "/admin/routes",
-      color: "indigo",
-      permission: "access_routing",
-      featureKey: "feature_routing_enabled"
-    },
-    {
       title: "Screen Catalog",
       description: "Review the screens, words and table links found automatically from the client's app. Approve in one click.",
       icon: BookOpen,
       to: "/admin/catalog",
-      color: "blue",
-      permission: "configure_system",
-      featureKey: "feature_semantic_enabled"
-    },
-    {
-      title: "Data Flow Overrides",
-      description: "Map UI screens to their correct primary database table. Fix AI table guesses.",
-      icon: Database,
-      to: "/admin/semantic-mappings",
       color: "blue",
       permission: "configure_system",
       featureKey: "feature_semantic_enabled"

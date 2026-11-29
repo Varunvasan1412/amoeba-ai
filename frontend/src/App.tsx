@@ -56,21 +56,9 @@ export default function App() {
                         </ProtectedRoute>
                     }>
                         <Route index element={<AdminDashboard />} />
-                        <Route path="wizard" element={
-                            <RoleGuard permission="configure_system">
-                                <OnboardingWizard />
-                            </RoleGuard>
-                        } />
-                        <Route path="legacy" element={
-                            <RoleGuard permission="configure_system">
-                                <LegacyOnboarding />
-                            </RoleGuard>
-                        } />
-                        <Route path="semantic" element={
-                            <RoleGuard permission="update_record">
-                                <SemanticMapper />
-                            </RoleGuard>
-                        } />
+                        <Route path="wizard" element={<Navigate to="/admin/catalog" replace />} /> {/* old manual tool, replaced by the Screen Catalog */}
+                        <Route path="legacy" element={<Navigate to="/admin/catalog" replace />} /> {/* old manual tool, replaced by the Screen Catalog */}
+                        <Route path="semantic" element={<Navigate to="/admin/catalog" replace />} /> {/* old manual tool, replaced by the Screen Catalog */}
                         <Route path="builder" element={
                             <RoleGuard permission="create_record">
                                 <ReportBuilder />
@@ -81,26 +69,14 @@ export default function App() {
                                 <SavedReports />
                             </RoleGuard>
                         } />
-                        <Route path="relationships" element={
-                            <RoleGuard permission="configure_system">
-                                <RelationshipGovernance />
-                            </RoleGuard>
-                        } />
-                        <Route path="routes" element={
-                            <RoleGuard permission="configure_system">
-                                <RouteMap />
-                            </RoleGuard>
-                        } />
+                        <Route path="relationships" element={<Navigate to="/admin/catalog" replace />} /> {/* old manual tool, replaced by the Screen Catalog */}
+                        <Route path="routes" element={<Navigate to="/admin/catalog" replace />} /> {/* old manual tool, replaced by the Screen Catalog */}
                         <Route path="catalog" element={
                             <RoleGuard permission="configure_system">
                                 <CatalogReviewPage />
                             </RoleGuard>
                         } />
-                        <Route path="semantic-mappings" element={
-                            <RoleGuard permission="configure_system">
-                                <SemanticMappingsPage />
-                            </RoleGuard>
-                        } />
+                        <Route path="semantic-mappings" element={<Navigate to="/admin/catalog" replace />} /> {/* old manual tool, replaced by the Screen Catalog */}
                         <Route path="ai-settings" element={
                             <RoleGuard permission="configure_system">
                                 <AISettings />

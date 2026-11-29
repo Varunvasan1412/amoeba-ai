@@ -184,12 +184,6 @@ export default function ClientSetup() {
                                 </button>
                             </div>
                         )}
-                        
-                        <div className="mt-8 pt-8 border-t border-gray-100 text-center">
-                             <a href="/admin/legacy" className="text-xs text-gray-400 hover:text-gray-600 hover:underline">
-                                 Looking for the classic v1 onboarding? Click here.
-                             </a>
-                        </div>
                     </div>
                 )}
 
@@ -306,8 +300,8 @@ export default function ClientSetup() {
                             <button className="bg-gray-100 text-gray-700 px-6 py-2 rounded-lg font-medium hover:bg-gray-200">
                                 Add Another Client
                             </button>
-                            <a href="/admin/semantic" className="bg-blue-600 text-white px-6 py-2 rounded-lg font-medium hover:bg-blue-700 flex items-center gap-2">
-                                Go to Semantic Mapping <ArrowRight size={16}/>
+                            <a href="/admin/catalog" className="bg-blue-600 text-white px-6 py-2 rounded-lg font-medium hover:bg-blue-700 flex items-center gap-2">
+                                Go to Screen Catalog <ArrowRight size={16}/>
                             </a>
                         </div>
                     </div>
