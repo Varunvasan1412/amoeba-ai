@@ -55,7 +55,7 @@ def check_sql(sql: str, allowed: Set[str], dialect: str) -> str:
     for node in tree.walk():
         if isinstance(node, tuple(bad_nodes)):
             raise UnsafeSQL(f"{type(node).__name__} is not allowed")
-    if re.search(r"for\s+update|lock\s+in\s+share\s+mode|into\s+(out|dump)file", sql, re.I):
+    if re.search(r"\bfor\s+update\b|\block\s+in\s+share\s+mode\b|\binto\s+(out|dump)file\b", sql, re.I):
         raise UnsafeSQL("locking or file output is not allowed")
     ctes = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
     used = {t.name.lower() for t in tree.find_all(exp.Table) if t.name}

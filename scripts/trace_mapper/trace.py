@@ -126,7 +126,7 @@ class PageParser(HTMLParser):
         cls = a.get("class") or ""
         if tag == "title":
             self.cap = "title"
-        elif self.skip == 0 and not self.info["heading"] and (tag in self.HEAD or re.search(r"(page-title|box-title|card-title)", cls)):
+        elif self.skip == 0 and not self.info["heading"] and (tag in self.HEAD or re.search(r"\b(page-title|box-title|card-title)\b", cls)):
             self.cap = "heading"
         elif tag == "th":
             self.cap = "columns"

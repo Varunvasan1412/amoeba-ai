@@ -1357,7 +1357,7 @@ async def websocket_endpoint(
                                             print(f"🧭 [CATALOG] route '{user_text[:60]}' -> {cat_route['action']} "
                                                   f"{(r_ent.name + ' (' + str(r_ent.primary_table) + ')') if r_ent else ''}", flush=True)
                                     nav = cat_route if cat_route and cat_route["action"] == "navigate" else None
-                                    if nav and nav["entity"].kind == "report":
+                                    if nav and nav["entity"].kind == "report" and not nav.get("explicit"):
                                         # "show all pending invoices" / "sales by product": answer in chat, and offer the page.
                                         rep_ent = nav["entity"]
                                         open_btn = [{"type": "open_page", "payload": {"label": f"Open {rep_ent.name}", "url": rep_ent.url}}]

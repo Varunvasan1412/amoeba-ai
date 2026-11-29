@@ -46,8 +46,10 @@ def menu_words(menu_path: Optional[str]) -> List[str]:
         return []
     leaf = menu_path.split(">")[-1].strip()
     leaf = re.sub(r"\(create form\)", "", leaf, flags=re.I)
+    if ":" in leaf:  # notification-style link "Pending Invoice: QT-1790078573 - Dharshini" -> "Pending Invoice"
+        leaf = leaf.split(":", 1)[0]
     leaf = re.sub(r"\s+\d+$", "", leaf).strip()
-    if not leaf or re.fullmatch(r"[\d\s]+", leaf) or ":" in leaf or len(leaf) > 40:
+    if not leaf or re.fullmatch(r"[\d\s]+", leaf) or len(leaf) > 40:
         return []
     return [leaf]
 
@@ -190,7 +192,7 @@ Pick only from the candidate screens given. Users use everyday words, abbreviati
 match on meaning, not on exact words.
 
 Return JSON: {"record_action": "create"|"update"|"delete"|null, "gives_record_details": true|false,
-              "asks_question_about_data": true|false, "navigate": true|false,
+              "asks_question_about_data": true|false, "navigate": true|false, "explicit_open": true|false,
               "screen_id": <id or null>, "create": true|false}
 - record_action: "create" to add a new record, "update" to change an existing one, "delete" to remove one,
   e.g. "create a customer named Ravi from Pune", "change Priya's salary to 30000", "delete vendor ABC".
@@ -202,6 +204,8 @@ Return JSON: {"record_action": "create"|"update"|"delete"|null, "gives_record_de
   navigation, even when the screen's own name has words like "pending" or "completed" ("show pending DC",
   "show me the orders").
 - navigate: true only if the user wants a screen opened, and record_action is null and both fields above are false.
+- explicit_open: true if the user explicitly asks to go to / open / take them to / visit a page
+  ("go to pending invoices", "open the ageing report"); false for "show ...", "list ...", questions.
 - create: true only if they want the empty screen for adding a new record ("open new order form",
   "I want to add an employee"); false for "open quotes", "go to employees".
 - screen_id: the candidate the message is about (for every kind of request), or null if none fits.
@@ -283,6 +287,12 @@ async def route_message(session: AsyncSession, client_id: int, query: str, llm=N
     exact = [e for e in cands if _score(query, e) >= 3.0]
     if chosen is not None and exact and chosen not in exact and len({e.primary_table for e in exact}) == 1:
         chosen = max(exact, key=lambda e: _score(query, e))
+    # The app's OWN label (its menu / link text, e.g. "Pending Invoice") beats words the AI wrote for another screen.
+    ql = query.lower()
+    by_app = [e for e in cands if any(re.search(rf"\b{re.escape(w.lower())}s?\b", ql) for w in menu_words(e.menu_path) + [e.name]
+                                       if len(w) >= 4)]
+    if chosen is not None and by_app and chosen not in by_app and len({e.primary_table for e in by_app}) == 1:
+        chosen = max(by_app, key=lambda e: _score(query, e))
 
     rec = (decision.get("record_action") or "").lower()
     if rec == "create" and not decision.get("gives_record_details") and chosen is not None:
@@ -307,7 +317,7 @@ async def route_message(session: AsyncSession, client_id: int, query: str, llm=N
         same_table = [e for e in cands if e.kind != "form" and e.primary_table == chosen.primary_table]
         chosen = (max(same_table, key=lambda e: _score(query, e)) if same_table
                   else await _sibling(session, client_id, chosen, want_form=False) or chosen)
-    return {"action": "navigate", "entity": chosen, "candidates": names}
+    return {"action": "navigate", "entity": chosen, "candidates": names, "explicit": bool(decision.get("explicit_open"))}
 
 
 async def resolve_navigation(session: AsyncSession, client_id: int, query: str, llm=None) -> Optional[Dict[str, Any]]:
