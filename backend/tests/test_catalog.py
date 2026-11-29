@@ -153,6 +153,8 @@ REPORT_CASES = [
     ("which customer has the most quotations?", "Dhanushka"),
     ("how many leads do we have?", 7),                  # page shows status NOT IN (won/lost/...): the NOT must survive
     ("which city has the most customers?", "Pallipalayam"),
+    ("how many pending invoices are there?", 4),        # names the Invoice page ("Pending Invoice") -> what it lists
+    ("how many job cards are in cutting?", 0),          # names two screens -> not forced onto Job Card
 ]
 
 

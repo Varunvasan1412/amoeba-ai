@@ -120,12 +120,22 @@ for p in pages:
         if first:
             # the first FROM table is the strongest signal, unless the query just fetches one row by id
             score[first] += 0.5 if lookup else 2
-    # the page's own heading/title/menu label naming a table ("Product Model Details" -> product_model)
+    # The page's MAIN LIST query (its biggest query that isn't a one-row lookup or a pager count) is what the
+    # page shows: its FROM table gets the strongest weight (Invoice page = quotations at stage 9/10, joined to
+    # invoices; not the invoice table just because the heading says "Invoice").
+    listing = [st for st in own if not (SINGLE_ROW_LOOKUP.search(st["sql"]) and not re.search(r"\bjoin\b", st["sql"], re.I))
+               and not re.match(r"\s*select\s+count\(", st["sql"], re.I)]
+    if listing:
+        main_sql = max(listing, key=lambda st: len(st["sql"]))["sql"]
+        m = re.search(r"\bfrom\s+`?(\w+)`?", main_sql, re.I)
+        if m:
+            score[m.group(1)] += 2
+    # the page's own heading/title/menu label naming a table ("Sales Product List" -> product): a tie-breaker
     page_words = _words(" ".join([p.get("heading") or "", p.get("title") or "", p.get("label") or ""]))
     for t in list(score):
         t_words = _words(t.replace("_", " "))
         if t_words and t_words <= page_words:
-            score[t] += 3
+            score[t] += 1
     ranked = [t for t, _ in score.most_common()]
     for t in ranked:
         used[t] += 1

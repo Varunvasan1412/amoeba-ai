@@ -119,7 +119,37 @@ async def _context(session: AsyncSession, client_id: int, db: ClientDB, question
     ctx_screens = [{"screen": s.name, "also_called": (s.synonyms or [])[:6], "main_table": s.primary_table,
                     "meaning": s.description, "this screen shows rows where": definition(s)}
                    for s in screens]
-    return tables, schema, ctx_links, ctx_screens
+    # The screen the question NAMES (its own name, menu label or words appear as a phrase): "how many pending
+    # invoices" -> the Invoice page. Its records and conditions are then the answer's base, so the number
+    # matches what users see on that page.
+    named = None
+    ql = question.lower()
+
+    def says(phrase: str) -> bool:
+        # a page is NAMED only by a multi-word name ("pending invoice", "job card"); a single common word
+        # ("invoices", "quotations") is a general question about that kind of record, not about one page
+        p = phrase.lower().strip()
+        return len(p.split()) >= 2 and bool(re.search(rf"\b{re.escape(p)}s?\b", ql))
+
+    hits = [s for s in screens if s.primary_table in schema and s.kind != "form"
+            and any(says(w) for w in [s.name] + list(s.synonyms or []) + catalog_service.menu_words(s.menu_path))]
+    # the app's own label ("Pending Invoice" in its menu/links) beats words the AI wrote for another screen
+    by_app = [s for s in hits if any(says(w) for w in catalog_service.menu_words(s.menu_path) + [s.name])]
+    pick = by_app or hits
+    # only when ONE screen is named: "job cards in cutting" names two (Job Card, Cutting) -> let the question decide.
+    # Another screen counts as mentioned by its own name even if that's one word ("Cutting").
+    if len({(s.primary_table, tuple(s.filters or [])) for s in pick}) == 1:
+        cand = max(pick, key=lambda s: catalog_service._score(question, s))
+        others = [s for s in screens if s.kind != "form" and (s.primary_table, tuple(s.filters or [])) != (cand.primary_table, tuple(cand.filters or []))
+                  and any(len(w) >= 4 and re.search(rf"\b{re.escape(w.lower())}s?\b", ql) for w in [s.name] + catalog_service.menu_words(s.menu_path))]
+        if not others:
+            named = cand
+    if named is not None:
+        conds = [f for f in (named.filters or []) if not _DATE_LITERAL.search(f)]
+        # captured conditions use the page's own table aliases (`eh`.`col`): show them as plain columns
+        conds = [re.sub(r"`?\w+`?\.(`?\w+`?)", r"\1", c) for c in conds]
+        named = {"screen": named.name, "main_table": named.primary_table, "conditions": conds}
+    return tables, schema, ctx_links, ctx_screens, named
 
 
 _SQL_PROMPT = """You answer business questions by writing ONE read-only {dialect} SELECT query.
@@ -131,9 +161,12 @@ the screens; apply the same condition the screen uses. Give columns readable ali
 For "how many" / "total" questions return the number(s); for lists return the useful columns, newest first.
 When you join a lookup table (city, category, status...) count the main records with COUNT(DISTINCT main.id):
 lookup tables can contain duplicate rows, and a plain COUNT(*) would count a record once per duplicate.
-When several tables could answer, prefer the table dedicated to the document the user names (an invoice table
-for invoice amounts, a receipt table for receipts) and its own amount columns, over a different table that a screen
-merely lists with a status filter.
+IF "the_user_named_this_screen" is given, the user means exactly the records that screen shows, so the answer
+matches what they see on it: select FROM its main_table and apply ALL its conditions. You may join other tables for
+names or amounts and add conditions the question asks for (a customer, a period), but never count or list a
+different set of records.
+Otherwise, when several tables could answer, prefer the table dedicated to the document the user names (an invoice
+table for invoice amounts, a receipt table for receipts) and its own amount columns.
 Add a date condition ONLY when the question names a time period ("this month", "last week", "in 2026", "today").
 Never add conditions the question and the screen definitions don't ask for.
 Return JSON: {{"sql": "...", "title": "short title for the result", "explanation": "one plain sentence on what was counted/listed"}}
@@ -146,13 +179,16 @@ async def answer(session: AsyncSession, client_id: int, question: str, hint_tabl
     if db is None:
         return None
     dialect = "mysql" if db.mysql else "postgres"
-    tables, schema, links, screens = await _context(session, client_id, db, question, hint_table)
+    tables, schema, links, screens, named = await _context(session, client_id, db, question, hint_table)
     if not tables:
         return None
     llm = llm or await catalog_service.client_llm(session, client_id)
     from langchain_core.messages import HumanMessage, SystemMessage, AIMessage
     system = SystemMessage(content=_SQL_PROMPT.format(dialect="MySQL" if db.mysql else "PostgreSQL", today=date.today().isoformat()))
-    user = HumanMessage(content=json.dumps({"question": question, "screens": screens, "tables": schema, "links": links}, ensure_ascii=False))
+    payload = {"question": question, "screens": screens, "tables": schema, "links": links}
+    if named:
+        payload["the_user_named_this_screen"] = named
+    user = HumanMessage(content=json.dumps(payload, ensure_ascii=False))
     messages = [system, user]
     last_err = None
     for attempt in range(2):
