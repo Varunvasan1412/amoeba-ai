@@ -41,6 +41,7 @@ services:
       - PYTHONIOENCODING=utf-8
       - LANG=C.UTF-8
       - REDIS_URL=redis://redis:6379
+      - DATABASE_URL=postgresql+asyncpg://user:password@db:5432/amoeba  # backend uses the Postgres container (backend/.env's sqlite URL is for running without Docker)
     depends_on:
       db:
         condition: service_healthy

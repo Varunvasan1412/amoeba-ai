@@ -31,6 +31,22 @@ Still for a person to check: the items left unticked below (Screen Catalog page 
 catalog, speed), and that each **navigation link opens the right page inside new-look** (link targets were
 checked, but not the in-page jump).
 
+## ⚠️ Docker (docker-compose up) uses the LIVE new-look database
+
+In the Docker setup, client **New Look (id 128)** is connected to the hosted database
+`u161593822_newlook` on `srv1556.hstgr.io`, i.e. **real data**. Questions and navigation are safe
+(read-only). **Confirm on a create / update / delete card changes live records.** For write tests,
+use the local setup (section 0) or point client 128 at a test copy first.
+
+Fixed on 29 Nov so Docker works again (it had been broken since September):
+- the backend container read `backend/.env`'s SQLite URL and crashed (`No module named 'aiosqlite'`);
+  `docker-compose.yml` now gives the backend the Postgres URL, and `.env` no longer overrides it
+- the Docker DB lacked `clientconfig.assistant_enabled` / `operations_enabled` (added to the code on
+  16 Sep), so every chat message failed and the widget stayed on "connecting..."; columns added, and the
+  backend now adds them on startup if missing
+- catalog imported for client 128 (121 screens, approved). Checked read-only on live data: 41 quotations
+  and top customer Rangaraj (8) match a hand count.
+
 ---
 
 ## 0. Setup: ✅ done for you (local, 28 Nov 2026)

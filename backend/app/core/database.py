@@ -61,6 +61,15 @@ async def init_db():
         # Manual Migrations for existing tables (Handles column updates)
         # Using database-agnostic checks where possible
         print("🛠️ Checking for schema updates...")
+
+        # ClientConfig flags added 2026-09-16 (create_all never adds columns to existing tables).
+        # Without them every chat message fails with "column clientconfig.assistant_enabled does not exist".
+        if "postgresql" in str(conn.engine.url):
+            for col in ("assistant_enabled", "operations_enabled"):
+                try:
+                    await conn.execute(text(f"ALTER TABLE clientconfig ADD COLUMN IF NOT EXISTS {col} BOOLEAN NOT NULL DEFAULT TRUE"))
+                except Exception as e:
+                    print(f"  Notice adding clientconfig.{col}: {e}")
         
         # 1. Update 'users' table
         try:

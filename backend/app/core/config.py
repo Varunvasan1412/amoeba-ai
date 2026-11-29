@@ -16,7 +16,7 @@ def load_env_file():
     for path in candidates:
         if os.path.exists(path):
             print(f"CONFIG: Loading .env from {path}")
-            load_dotenv(path, override=True)
+            load_dotenv(path, override=False)  # real environment (e.g. docker-compose) wins over .env
             return True
     print("CONFIG: No .env file found in candidates.")
     return False
