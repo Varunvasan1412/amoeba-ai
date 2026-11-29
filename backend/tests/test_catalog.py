@@ -151,6 +151,8 @@ REPORT_CASES = [
     ("how much balance is pending to collect on invoices", 62082),
     ("how many customers do we have", 7),
     ("which customer has the most quotations?", "Dhanushka"),
+    ("how many leads do we have?", 7),                  # page shows status NOT IN (won/lost/...): the NOT must survive
+    ("which city has the most customers?", "Pallipalayam"),
 ]
 
 

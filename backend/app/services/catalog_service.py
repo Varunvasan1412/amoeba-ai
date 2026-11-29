@@ -7,6 +7,7 @@ Resolution has two steps and no hardcoded vocabulary:
      is not a navigation request at all.
 """
 import json
+import os
 import logging
 import re
 from datetime import datetime, timezone
@@ -135,6 +136,12 @@ def _stem(w: str) -> str:
     return w
 
 
+def _same_root(a: str, b: str) -> bool:
+    """Same word family: a long shared beginning ("quote"/"quotation", "invoic"/"invoicing")."""
+    n = len(os.path.commonprefix([a, b]))
+    return n >= 5 or (n >= 4 and n >= 0.8 * min(len(a), len(b)))
+
+
 def _score(query: str, e: CatalogEntity) -> float:
     q = query.lower()
     qw = {_stem(w) for w in _words(q)}
@@ -155,7 +162,9 @@ def _score(query: str, e: CatalogEntity) -> float:
             for w in qw:
                 for x in pw:
                     if len(w) >= 4 and len(x) >= 4 and SequenceMatcher(None, w, x).ratio() >= 0.85:
-                        best = max(best, 0.8)
+                        best = max(best, 0.8)       # typo: "quoatation"
+                    elif _same_root(w, x):
+                        best = max(best, 1.6 if len(pw) == 1 else 0.9)  # word form: "quotes" ~ "quotation"
     extra = {_stem(w) for w in _words(f"{e.menu_path} {e.description}")}
     best += 0.1 * len(qw & extra)
     best += 0.05 * STATUS_RANK.get(e.status, 0)
@@ -221,9 +230,26 @@ async def _sibling(session: AsyncSession, client_id: int, e: CatalogEntity, want
     rows = [r for r in rows if (r.kind == "form") == want_form and r.id != e.id]
     if not want_form:
         rows = [r for r in rows if r.kind != "report"] or rows
-        # same stage filters first: Quotation form -> Quotation list, not Job Card list on the same table
-        rows.sort(key=lambda r: -len(set(_words(r.name)) & set(_words(e.name))))
+    # The page ADDRESS first (quotation/quotationadd <-> quotation/quotationlist), then the name.
+    # Several screens can share a table (a dashboard, stage lists), so the table alone isn't enough.
+    e_ctl, e_toks = _url_parts(e.url)
+    rows.sort(key=lambda r: (-(_url_parts(r.url)[0] == e_ctl), -len(_url_parts(r.url)[1] & e_toks),
+                             -len(set(_words(r.name)) & set(_words(e.name)))))
     return rows[0] if rows else None
+
+
+def _url_parts(url: str):
+    parts = [x for x in re.split(r"[/?]", (url or "").lower()) if x and x != "index.php"]
+    toks = set()
+    for x in parts[1:]:
+        for t in re.split(r"[_\-]", x):
+            t = re.sub(r"(create|add|new|list|edit|save)$", "", t)
+            if len(t) >= 3:
+                toks.add(t.rstrip("s"))
+    # skip the app base (e.g. "new-look", "public") so the controller is the first real segment
+    while len(parts) > 1 and parts[0] in ("public",) or (len(parts) > 2 and "-" in parts[0]):
+        parts = parts[1:]
+    return (parts[0] if parts else ""), toks
 
 
 async def route_message(session: AsyncSession, client_id: int, query: str, llm=None) -> Optional[Dict[str, Any]]:

@@ -67,7 +67,8 @@ def analyse_sql(sql):
         for cond in where.find_all(exp.EQ, exp.In, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Is):
             left = cond.this
             if isinstance(left, exp.Column) and not isinstance(cond.args.get("expression"), exp.Column):
-                filters.add(cond.sql(dialect="mysql")[:120])
+                node = cond.parent if isinstance(cond.parent, exp.Not) else cond  # keep NOT IN / IS NOT
+                filters.add(node.sql(dialect="mysql")[:120])
     return {"kind": tree.key.upper(), "tables": tables, "joins": sorted(joins), "filters": sorted(filters)[:10]}
 
 

@@ -33,7 +33,12 @@ async def main(client_id: int, app_base: str, labeled_path: str):
                 words_added += 1
             rel = e.url[len(base):] if e.url.startswith(base) else e.url.lstrip("/")
             d = screens.get(rel)
-            if d and d.get("primary_table") and d["primary_table"] != e.primary_table:
+            new_filters = (d.get("filters") or [])[:15] if d else None
+            if d and d.get("primary_table") and d["primary_table"] == e.primary_table and new_filters != list(e.filters or []):
+                print(f"  {e.name:<24} conditions: {e.filters} -> {new_filters}")
+                e.filters, e.stage = new_filters, _text(d.get("stage"))
+                tables_fixed += 1
+            elif d and d.get("primary_table") and d["primary_table"] != e.primary_table:
                 print(f"  {e.name:<24} {e.primary_table} -> {d['primary_table']}")
                 e.primary_table = d["primary_table"]
                 e.related_tables = (d.get("related_tables") or [])[:10]
@@ -42,7 +47,7 @@ async def main(client_id: int, app_base: str, labeled_path: str):
                 tables_fixed += 1
             s.add(e)
         await s.commit()
-    print(f"client {client_id}: menu names added to {words_added} screens, {tables_fixed} screen tables corrected")
+    print(f"client {client_id}: menu names added to {words_added} screens, {tables_fixed} screens corrected")
     await engine.dispose()  # let the process exit (aiosqlite keeps a thread otherwise)
 
 

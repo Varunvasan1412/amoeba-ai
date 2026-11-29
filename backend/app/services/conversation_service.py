@@ -518,10 +518,16 @@ async def handle_create_flow(user_input: str, state: ConversationState, db_sessi
     elif state.current_step == "confirm":
         if user_input.strip().lower() in ["yes", "confirm", "ok", "proceed", "create"]:
             return "Please use the Confirm button in the UI above to safely execute this operation.", []
-        else:
-            await db_session.delete(state)
+        from app.services import catalog_service
+        if user_input.strip().lower() not in ["no", "cancel", "stop", "abort"]                 and await catalog_service.has_catalog(db_session, state.client_id):
+            # More details typed after the card ("mobile 98765..., city Erode"): add them and show a new card.
+            state.current_step = "collect_fields"
+            db_session.add(state)
             await db_session.commit()
-            return "Creation cancelled.", []
+            return await handle_create_flow(user_input, state, db_session)
+        await db_session.delete(state)
+        await db_session.commit()
+        return "Creation cancelled.", []
     
     return "Flow in unexpected state.", []
 

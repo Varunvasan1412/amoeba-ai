@@ -34,7 +34,9 @@ def _filters(sql):
         out = []
         for c in where.find_all(exp.EQ, exp.In, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Is):
             if isinstance(c.this, exp.Column) and not isinstance(c.args.get("expression"), exp.Column):
-                txt = c.sql(dialect="mysql")[:120]
+                # keep a surrounding NOT: "status NOT IN (8,9)" must not become "status IN (8,9)" (the opposite)
+                node = c.parent if isinstance(c.parent, exp.Not) else c
+                txt = node.sql(dialect="mysql")[:120]
                 if not DATE_LITERAL.search(txt):  # "invoice_date >= '2026-11-01'" is the page's default period, not its meaning
                     out.append(txt)
         return out

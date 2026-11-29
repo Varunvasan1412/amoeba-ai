@@ -1,6 +1,6 @@
 import re
 import difflib
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from sqlmodel import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.navigation import NavigationItem

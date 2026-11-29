@@ -129,6 +129,8 @@ those rows of that table. Follow the given links for joins, and show names inste
 table and select its display column). Rows flagged as deleted/inactive (e.g. log_status = 0) are usually hidden by
 the screens; apply the same condition the screen uses. Give columns readable aliases.
 For "how many" / "total" questions return the number(s); for lists return the useful columns, newest first.
+When you join a lookup table (city, category, status...) count the main records with COUNT(DISTINCT main.id):
+lookup tables can contain duplicate rows, and a plain COUNT(*) would count a record once per duplicate.
 When several tables could answer, prefer the table dedicated to the document the user names (an invoice table
 for invoice amounts, a receipt table for receipts) and its own amount columns, over a different table that a screen
 merely lists with a status filter.
