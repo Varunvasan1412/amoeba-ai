@@ -196,8 +196,10 @@ Return JSON: {"record_action": "create"|"update"|"delete"|null, "gives_record_de
 - create: true only if they want the empty screen for adding a new record ("open new order form",
   "I want to add an employee"); false for "open quotes", "go to employees".
 - screen_id: the candidate the message is about (for every kind of request), or null if none fits.
-  If the message only names a particular record (e.g. a person "change Meena's mobile") without saying what kind
-  of record it is, return null: it will be looked up in the data. Screens with kind "form" are add-new forms."""
+  If the message names a particular record (e.g. a person) without saying what kind it is, use the field being
+  changed: "increase Meena's salary" -> the screen whose records have a salary (employees). Return null only when
+  that still doesn't decide it ("change Meena's mobile": many kinds of records have a mobile); it will then be
+  looked up in the data. Screens with kind "form" are add-new forms."""
 
 
 async def client_llm(session: AsyncSession, client_id: int):
