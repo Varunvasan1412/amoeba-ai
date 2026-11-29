@@ -52,8 +52,8 @@ Return JSON: {{"pages": [{{"url": ..., "name": ..., "description": ..., "synonym
 - actions: subset of ["navigate","list","create","edit","report","export"] that make sense here.
 - stage: "filters" are the conditions of the screen's MAIN list; "other_queries_on_page" are other tabs or
   counters on the same page (e.g. drafts). If the filters show this screen is one step of a workflow on a shared
-  table, describe the main list like "enquiry_status_id > 0 (all quotations; drafts are enquiry_status_id = 0)"
-  or "enquiry_status_id = 3 (Cutting)"; mention other tabs briefly. Else null.
+  table, describe the main list like "status_id > 0 (all orders; drafts are status_id = 0)"
+  or "status_id = 3 (Packing)"; mention other tabs briefly. Else null.
 Only use the facts given. Return every url you were given, unchanged."""
 
 TABLE_SYSTEM = f"""You classify database tables of a business application used by {BUSINESS}.

@@ -124,7 +124,7 @@ async def _context(session: AsyncSession, client_id: int, db: ClientDB, question
 
 _SQL_PROMPT = """You answer business questions by writing ONE read-only {dialect} SELECT query.
 Today is {today}. Use only the tables and columns listed. Business words map to screens, and each screen
-says which rows it shows: e.g. if "Quotation" shows rows where enquiry_status_id = 0, then "quotations" means
+says which rows it shows: e.g. if "Pending Orders" shows rows where status_id = 0, then "pending orders" means
 those rows of that table. Follow the given links for joins, and show names instead of ids (join the linked
 table and select its display column). Rows flagged as deleted/inactive (e.g. log_status = 0) are usually hidden by
 the screens; apply the same condition the screen uses. Give columns readable aliases.

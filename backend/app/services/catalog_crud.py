@@ -459,9 +459,9 @@ async def which_tables_have(session: AsyncSession, client_id: int, text: str, ll
     screens = (await session.execute(select(CatalogEntity).where(
         CatalogEntity.client_id == client_id, CatalogEntity.status != "rejected",
         CatalogEntity.kind.in_(["master", "transaction"])))).scalars().all()
-    # Several screens can share a table (a dashboard and the list). Name each table after its plainest list
-    # screen: the one that joins the fewest other tables.
-    screens = sorted(screens, key=lambda e: (len(e.related_tables or []), len(e.filters or [])))
+    # Several screens can share a table (a dashboard and the list). Name each table after its master screen
+    # (Employee, not Attendance Entry), else its plainest list screen: the one joining the fewest other tables.
+    screens = sorted(screens, key=lambda e: (e.kind != "master", len(e.related_tables or []), len(e.filters or [])))
     seen, parts = set(), []
     for e in screens:
         t = e.primary_table

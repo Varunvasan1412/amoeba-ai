@@ -43,7 +43,8 @@ suite now opens 8 connections in total.
 - [ ] After the limit resets, check the live row counts are unchanged. Before the run they were brand 6,
       customer 10, department 10, employee 12, enquiry_header 48, unit 9, vendor 2. (All creates were
       cancelled; updates/deletes failed on the limit before showing a card.)
-- [ ] Re-run the update/delete questions once the limit resets (they never got to run):
+- [x] Re-ran the update/delete questions on the LOCAL DB through Docker, 29 Nov: 13/13 pass (real saves, DB restored).
+      Was:
       "update customer Kaviya's city to Chennai" (said not found on live data; check the name exists),
       "edit vendor Ramakrishnan", "edit quotation QT-05", "change Dr. Vijay Anand's mobile to 9811111111",
       "change Mohanapriya's city to Erode", "delete customer TUENA" → **Cancel**.

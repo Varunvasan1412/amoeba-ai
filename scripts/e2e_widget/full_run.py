@@ -281,7 +281,59 @@ async def assistant_mode(c, p):
     check("assistant mode: 12 quotations", "12" in (r.get("text") or ""), (r.get("text") or "")[:100])
 
 
-SCENARIOS = [("navigation", navigation, "operations"), ("edit_qt", edit_qt, "operations"),
+async def blocked(c, p):
+    """The update/delete questions the live run couldn't do (connection limit)."""
+    r = await c.say("update customer Kaviya's city to Chennai")
+    conf = actions(r, "confirmation") or actions(r, "crud_confirmation")
+    check("kaviya: card City -> Chennai", bool(conf) and (conf[0]["payload"]["fields"].get("City") or {}).get("new") == "Chennai",
+          json.dumps(conf[0]["payload"].get("fields") if conf else r.get("text"), default=str)[:150])
+    if conf:
+        await c.click("Confirm", exact=True)
+    check("kaviya: city saved (5 = Chennai)", sql("SELECT city_id FROM customer WHERE id=1")[0]["city_id"] == 5)
+
+    r = await c.say("edit vendor Ramakrishnan")
+    check("edit vendor: edit form with Submit", bool(actions(r, "form")) and await p.locator("button:has-text('Submit')").count() > 0, (r.get("text") or "")[:100])
+    if await p.locator("form button:has-text('Cancel')").count():
+        await c.click("Cancel", exact=True)
+
+    r = await c.say("edit quotation QT-05")
+    form = actions(r, "form")
+    check("edit QT-05: opens QT-05's edit form", bool(form) and "QT-05" in (r.get("text") or ""), (r.get("text") or "")[:100])
+    if await p.locator("form button:has-text('Cancel')").count():
+        await c.click("Cancel", exact=True)
+
+    r = await c.say("change Dr. Vijay Anand's mobile to 9811111111")
+    check("dr vijay: asks which (customer and lead both exist)", "more than one" in (r.get("text") or ""), (r.get("text") or "")[:120])
+    r = await c.say("change customer Dr. Vijay Anand's mobile to 9811111111")
+    conf = actions(r, "confirmation") or actions(r, "crud_confirmation")
+    check("dr vijay: card mobile -> 9811111111", bool(conf) and "9811111111" in json.dumps(conf[0]["payload"].get("fields") if conf else ""),
+          (r.get("text") or "")[:120])
+    if conf:
+        await c.click("Confirm", exact=True)
+    check("dr vijay: mobile saved", str(sql("SELECT mobile_number1 FROM customer WHERE id=4")[0]["mobile_number1"]) == "9811111111")
+
+    r = await c.say("change Mohanapriya's city to Erode")
+    check("mohanapriya: asks customer or employee", "more than one" in (r.get("text") or "") and "Employee" in (r.get("text") or ""), (r.get("text") or "")[:200])
+
+    r = await c.say("delete customer TUENA")
+    conf = actions(r, "confirmation") or actions(r, "crud_confirmation")
+    check("delete TUENA: asks to confirm, one Confirm button", bool(conf) and await p.get_by_role("button", name="Confirm", exact=True).count() == 1,
+          (r.get("text") or "")[:120])
+    if conf:
+        r = await c.click("Confirm", exact=True)
+    check("delete TUENA: removed", not sql("SELECT id FROM customer WHERE id=7"))
+
+    r = await c.say("remove the brand Fenesta")   # exists in the local test DB
+    check("remove brand Fenesta: asks to confirm", bool(actions(r, "crud_confirmation")), (r.get("text") or "")[:100])
+    if actions(r, "crud_confirmation"):
+        await c.click("Cancel", exact=True)
+    check("remove brand Fenesta: Cancel keeps it", bool(sql("SELECT id FROM brand WHERE name='Fenesta'")))
+    r = await c.say("remove the brand Zyxwq Imaginary")
+    check("remove unknown brand: not found, nothing offered", "couldn't find" in (r.get("text") or "").lower() and not actions(r, "crud_confirmation"),
+          (r.get("text") or "")[:100])
+
+
+SCENARIOS = [("blocked", blocked, "operations"), ("navigation", navigation, "operations"), ("edit_qt", edit_qt, "operations"),
              ("create_employee", create_employee, "operations"), ("ravi_flow", ravi_flow, "operations"),
              ("vendor", vendor_create_delete, "operations"), ("updates", updates, "operations"),
              ("picker", picker, "operations"), ("not_found_safety", not_found_and_safety, "operations"),

@@ -184,19 +184,19 @@ Return JSON: {"record_action": "create"|"update"|"delete"|null, "gives_record_de
               "asks_question_about_data": true|false, "navigate": true|false,
               "screen_id": <id or null>, "create": true|false}
 - record_action: "create" to add a new record, "update" to change an existing one, "delete" to remove one,
-  e.g. "create a customer named Ravi from Erode", "change Priya's salary to 30000", "delete vendor ABC".
-  null otherwise. Opening an empty form ("open new quotation form") is navigation, not a record action.
+  e.g. "create a customer named Ravi from Pune", "change Priya's salary to 30000", "delete vendor ABC".
+  null otherwise. Opening an empty form ("open new order form") is navigation, not a record action.
 - gives_record_details: the message contains values for a record (names, places, amounts, dates to save).
 - asks_question_about_data: the message asks for numbers or for records matching conditions ("how many",
-  "total", "which customer", "quotations created by Ravi last week", "list ... where").
+  "total", "which customer", "orders created by Ravi last week", "list ... where").
   A bare "show / open / go to <screen>" with no condition, person, number or time period is NOT a question but
   navigation, even when the screen's own name has words like "pending" or "completed" ("show pending DC",
-  "show me the quotations").
+  "show me the orders").
 - navigate: true only if the user wants a screen opened, and record_action is null and both fields above are false.
-- create: true only if they want the empty screen for adding a new record ("open new quotation form",
+- create: true only if they want the empty screen for adding a new record ("open new order form",
   "I want to add an employee"); false for "open quotes", "go to employees".
 - screen_id: the candidate the message is about (for every kind of request), or null if none fits.
-  If the message only names a particular record (e.g. a person "change Dharshini's mobile") without saying what kind
+  If the message only names a particular record (e.g. a person "change Meena's mobile") without saying what kind
   of record it is, return null: it will be looked up in the data. Screens with kind "form" are add-new forms."""
 
 
