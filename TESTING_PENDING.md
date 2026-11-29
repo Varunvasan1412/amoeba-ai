@@ -31,6 +31,16 @@ Still for a person to check: the items left unticked below (Screen Catalog page 
 catalog, speed), and that each **navigation link opens the right page inside new-look** (link targets were
 checked, but not the in-page jump).
 
+## ✅ New (29 Nov 2026): report answers in chat + "wrong answer" feedback
+
+- Asking for a **report screen** ("show all pending invoices", "sales by product") now answers in chat with
+  a table **and** an **Open <page>** button. Plain screens ("show quotations") still open directly.
+- Every answer in the chat bubble has 👍 / 👎. 👎 asks "What was wrong?" (optional) and saves the question,
+  the answer and the note. Admin → Screen Catalog → **Wrong answers** tab: review, **Try again** (fills
+  "Try a phrase"), **Mark reviewed**. Use this instead of testing every question yourself.
+- [ ] Try it once in new-look: ask "sales by product", press the Open button (the page should change), then
+      press 👎 on an answer and check it appears in the Wrong answers tab.
+
 ## ✅ All sample questions re-run in the real widget (local DB via Docker), 29 Nov 2026: 71 OK, 0 failed
 
 6 answers are "no records" or "opens the report page" and are correct for the test data / by design:

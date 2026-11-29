@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, memo, useMemo } from "react";
-import { MessageCircle, Send, Loader2, Trash2, Plus, MessageSquare, Square, Pencil, Sun, Moon, Paperclip, SlidersHorizontal, Building2, FileText, X, CheckCircle2, AlertCircle, Maximize, Mic, Download, RefreshCw } from "lucide-react";
+import { MessageCircle, Send, Loader2, Trash2, Plus, MessageSquare, Square, Pencil, Sun, Moon, Paperclip, SlidersHorizontal, Building2, FileText, X, CheckCircle2, AlertCircle, Maximize, Mic, Download, RefreshCw, ThumbsUp, ThumbsDown, ExternalLink } from "lucide-react";
 import { toast } from "react-toastify";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -16,12 +16,13 @@ type ChatMessage = {
 };
 
 // Memoized Message Bubble for performance
-const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSwitchMode, onEdit, onEvent, darkMode }: { 
+const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSwitchMode, onEdit, onEvent, onFeedback, darkMode }: { 
     msg: ChatMessage, 
     index: number,
     isLatest?: boolean,
     onSelect?: (val: string, index?: number, sendValue?: string) => void, 
     onEvent?: (type: "crud_confirm" | "crud_cancel", label: string) => void,
+    onFeedback?: (index: number, rating: "up" | "down", comment?: string) => Promise<boolean>,
     onSubmitForm?: (data: any) => void,
     onSwitchMode?: (mode: "assistant" | "operations") => void,
     onEdit?: (text: string, index: number) => void,
@@ -36,6 +37,10 @@ const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSw
   const confirmation = msg.actions?.find(a => a.type === "confirmation");
   // create/update/delete cards: Confirm must send the staged operation's confirm event, not the word "Yes"
   const crudConfirmation = msg.actions?.find(a => a.type === "crud_confirmation");
+  const openPage = msg.actions?.find(a => a.type === "open_page");
+  // feedback: null -> asked nothing yet; "down-open" -> typing a note; "up"/"down" -> sent
+  const [feedback, setFeedback] = useState<null | "up" | "down" | "down-open">(null);
+  const [feedbackNote, setFeedbackNote] = useState("");
   const success = msg.actions?.find(a => a.type === "success");
   const switchModeAction = msg.actions?.find(a => a.type === "SWITCH_MODE");
   const sourcesAction = msg.actions?.find(a => a.type === "SOURCES");
@@ -322,6 +327,45 @@ const MessageBubble = memo(({ msg, index, isLatest, onSelect, onSubmitForm, onSw
             </div>
         )}
         </div>
+
+        {/* "Open page" button: the answer is shown here, the full screen is one click away */}
+        {msg.role === "ai" && openPage?.payload?.url && (
+            <button
+                onClick={() => window.parent.postMessage({ type: "AMOEBA_ACTION", action: "NAVIGATE", payload: openPage.payload.url }, "*")}
+                className="mt-1 self-start flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 shadow-sm"
+            >
+                <ExternalLink size={12} /> {openPage.payload.label || "Open page"}
+            </button>
+        )}
+
+        {/* Was this answer right? Wrong answers are saved for the admin to review. */}
+        {msg.role === "ai" && onFeedback && index > 0 && msg.text && (
+            <div className="mt-0.5 self-start flex flex-col gap-1">
+                {feedback === null && (
+                    <div className="flex items-center gap-1 opacity-60 hover:opacity-100 transition-opacity">
+                        <button title="Good answer" aria-label="Good answer" onClick={async () => { if (await onFeedback(index, "up")) setFeedback("up"); }}
+                            className="p-1 rounded hover:bg-green-50 text-gray-400 hover:text-green-600"><ThumbsUp size={12} /></button>
+                        <button title="Wrong answer" aria-label="Wrong answer" onClick={() => setFeedback("down-open")}
+                            className="p-1 rounded hover:bg-red-50 text-gray-400 hover:text-red-600"><ThumbsDown size={12} /></button>
+                    </div>
+                )}
+                {feedback === "down-open" && (
+                    <div className={`flex flex-col gap-1.5 p-2 rounded-lg border w-64 ${darkMode ? 'bg-gray-900 border-gray-700' : 'bg-white border-gray-200'}`}>
+                        <textarea rows={2} value={feedbackNote} onChange={e => setFeedbackNote(e.target.value)}
+                            placeholder="What was wrong? (optional)" aria-label="What was wrong"
+                            className={`text-xs rounded px-2 py-1 border outline-none ${darkMode ? 'bg-gray-800 border-gray-700 text-white' : 'bg-gray-50 border-gray-200'}`} />
+                        <div className="flex gap-1.5 justify-end">
+                            <button onClick={() => setFeedback(null)} className="text-[11px] px-2 py-1 rounded text-gray-500 hover:bg-gray-100">Cancel</button>
+                            <button onClick={async () => { if (await onFeedback(index, "down", feedbackNote)) setFeedback("down"); }}
+                                className="text-[11px] px-2 py-1 rounded bg-red-600 text-white font-semibold hover:bg-red-700">Send</button>
+                        </div>
+                    </div>
+                )}
+                {(feedback === "up" || feedback === "down") && (
+                    <span className="text-[10px] text-gray-400">{feedback === "up" ? "Thanks!" : "Thanks, sent for review."}</span>
+                )}
+            </div>
+        )}
 
         {/* Edit Button for User Messages */}
         {msg.role === "user" && onEdit && (
@@ -1132,6 +1176,27 @@ export default function ChatWidget() {
         }
     }, [isConnected, chatMode, currentApiKey, currentSessionId]);
 
+    /* Thumbs up/down on an answer: saved with the question for the admin's "Wrong answers" review */
+    const handleFeedback = useCallback(async (index: number, rating: "up" | "down", comment?: string) => {
+        const answer = messages[index];
+        let question = "";
+        for (let i = index - 1; i >= 0; i--) {
+            if (messages[i].role === "user") { question = messages[i].text; break; }
+        }
+        try {
+            const res = await apiFetch(`${API_BASE}/feedback?api_key=${encodeURIComponent(currentApiKey)}`, {
+                method: "POST",
+                body: JSON.stringify({ session_id: currentSessionId, question, answer: answer?.text || "",
+                                       actions: (answer?.actions || []).map((a: any) => ({ type: a.type })), rating, comment })
+            });
+            if (!res.ok) throw new Error(String(res.status));
+            return true;
+        } catch {
+            toast.error("Couldn't send feedback, please try again.");
+            return false;
+        }
+    }, [messages, currentApiKey, currentSessionId]);
+
     /* Confirm / cancel a staged create, update or delete (the backend executes it on crud_confirm) */
     const handleCrudEvent = useCallback((type: "crud_confirm" | "crud_cancel", label: string) => {
         pendingNewAIMessage.current = true;
@@ -1391,6 +1456,7 @@ export default function ChatWidget() {
                       onSwitchMode={handleSwitchAndResend}
                       onEdit={handleEdit}
                       onEvent={handleCrudEvent}
+                      onFeedback={handleFeedback}
                       darkMode={darkMode}
                     />
                   </div>

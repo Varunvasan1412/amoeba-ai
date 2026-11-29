@@ -495,8 +495,12 @@ async def execute_read_pipeline(
     client_id: int,
     s_id: str,
     local_session: AsyncSession,
-    websocket: WebSocket
+    websocket: WebSocket,
+    extra_actions: list = None,
+    catalog_only: bool = False,
 ):
+    """extra_actions: added to a catalog answer (e.g. an "Open page" button).
+    catalog_only: return False instead of running the legacy pipeline when the catalog can't answer."""
     from app.models.semantic_mapping import SemanticMapping
     from app.models.client_config import ClientConfig
     from app.tools.database import execute_sql_query
@@ -524,6 +528,7 @@ async def execute_read_pipeline(
                 response_text = f"No records found for **{title}**."
             if rep.get("explanation"):
                 response_text += f"\n\n_{rep['explanation']}_"
+            actions_list.extend(extra_actions or [])
             actions_list.append({"type": "query_insight", "payload": {"engine": "catalog", "engine_label": "🧭 Catalog", "table": title}})
             ai_msg = ChatMessage(role="ai", content=response_text, actions=actions_list, client_id=client_id, session_id=s_id)
             local_session.add(ai_msg)
@@ -531,6 +536,8 @@ async def execute_read_pipeline(
             await websocket.send_json({"text": response_text, "actions": actions_list, "type": "chat_response", "engine": "catalog"})
             await websocket.send_json({"type": "done", "session_id": s_id})
             return True
+        if catalog_only:
+            return False
         print("↩️ [CATALOG REPORT] no answer from catalog path; using legacy read pipeline", flush=True)
 
     client_config = await local_session.get(ClientConfig, int(client_id))
@@ -1350,6 +1357,13 @@ async def websocket_endpoint(
                                             print(f"🧭 [CATALOG] route '{user_text[:60]}' -> {cat_route['action']} "
                                                   f"{(r_ent.name + ' (' + str(r_ent.primary_table) + ')') if r_ent else ''}", flush=True)
                                     nav = cat_route if cat_route and cat_route["action"] == "navigate" else None
+                                    if nav and nav["entity"].kind == "report":
+                                        # "show all pending invoices" / "sales by product": answer in chat, and offer the page.
+                                        rep_ent = nav["entity"]
+                                        open_btn = [{"type": "open_page", "payload": {"label": f"Open {rep_ent.name}", "url": rep_ent.url}}]
+                                        if await execute_read_pipeline(rep_ent.primary_table or "", rep_ent.name, user_text, cat_client, s_id,
+                                                                       local_session, websocket, extra_actions=open_btn, catalog_only=True):
+                                            return
                                     if nav:
                                         ent = nav["entity"]
                                         cat_text = f"Opening {ent.name}..."

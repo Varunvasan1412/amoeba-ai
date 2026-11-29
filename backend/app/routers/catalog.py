@@ -131,3 +131,63 @@ async def resolve(q: str, client_id: int = Query(...), session: AsyncSession = D
     short = await catalog_service.shortlist(session, client_id, q)
     return {"query": q, "shortlist": [e.name for e in short],
             "opens": ({"name": res["entity"].name, "url": res["entity"].url} if res else None)}
+
+
+# ---------------------------------------------------------------- answer feedback (thumbs up/down from the chat)
+from app.models.catalog import AnswerFeedback  # noqa: E402
+
+feedback_router = APIRouter(tags=["Answer Feedback"])
+
+
+class FeedbackBody(BaseModel):
+    session_id: Optional[str] = None
+    question: str
+    answer: str
+    actions: Optional[list] = None
+    rating: str = "down"
+    comment: Optional[str] = None
+
+
+@feedback_router.post("/feedback")
+async def give_feedback(body: FeedbackBody, api_key: str = Query(...), session: AsyncSession = Depends(get_session)):
+    """Called by the chat widget (authenticated by the client's widget key, like the chat itself)."""
+    client = (await session.execute(select(ClientConfig).where(ClientConfig.api_key == api_key))).scalars().first()
+    if not client:
+        raise HTTPException(status_code=403, detail="Invalid API key")
+    if body.rating not in ("up", "down"):
+        raise HTTPException(status_code=400, detail="rating must be up or down")
+    row = AnswerFeedback(client_id=client.id, session_id=(body.session_id or "")[:100], question=body.question[:4000],
+                         answer=body.answer[:8000], actions=(body.actions or [])[:10], rating=body.rating,
+                         comment=(body.comment or "").strip()[:2000] or None)
+    session.add(row)
+    await session.commit()
+    return {"ok": True}
+
+
+@router.get("/feedback")
+async def list_feedback(client_id: int = Query(...), rating: Optional[str] = "down", status: Optional[str] = None,
+                        session: AsyncSession = Depends(get_session), admin=Depends(get_current_active_admin)):
+    stmt = select(AnswerFeedback).where(AnswerFeedback.client_id == client_id)
+    if rating:
+        stmt = stmt.where(AnswerFeedback.rating == rating)
+    if status:
+        stmt = stmt.where(AnswerFeedback.status == status)
+    return (await session.execute(stmt.order_by(AnswerFeedback.id.desc()).limit(500))).scalars().all()
+
+
+class FeedbackPatch(BaseModel):
+    status: str  # new | reviewed
+
+
+@router.patch("/feedback/{feedback_id}")
+async def update_feedback(feedback_id: int, patch: FeedbackPatch, session: AsyncSession = Depends(get_session),
+                          admin=Depends(get_current_active_admin)):
+    row = await session.get(AnswerFeedback, feedback_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Feedback not found")
+    if patch.status not in ("new", "reviewed"):
+        raise HTTPException(status_code=400, detail="status must be new or reviewed")
+    row.status = patch.status
+    session.add(row)
+    await session.commit()
+    return row

@@ -63,3 +63,19 @@ class CatalogLink(SQLModel, table=True):
     evidence: Optional[str] = None              # "used by the app (join seen at runtime)"
     confidence: str = Field(default="medium")
     status: str = Field(default="draft", index=True)  # draft | approved | rejected
+
+
+class AnswerFeedback(SQLModel, table=True):
+    """A user's thumbs up/down on an assistant answer, kept for review: real questions that went wrong."""
+    __tablename__ = "answer_feedback"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    client_id: int = Field(index=True)
+    session_id: Optional[str] = Field(default=None, index=True)
+    question: str
+    answer: str
+    actions: Optional[list] = Field(default=None, sa_column=Column(JSON))  # what the answer did (navigate, table...)
+    rating: str = Field(default="down", index=True)                         # up | down
+    comment: Optional[str] = None
+    status: str = Field(default="new", index=True)                          # new | reviewed
+    created_at: datetime = Field(default_factory=_now, sa_column=Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP")))

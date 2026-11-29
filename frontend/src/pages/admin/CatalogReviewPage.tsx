@@ -3,7 +3,7 @@ import { useAdmin } from '../../context/AdminContext';
 import { apiFetch } from '../../utils/api';
 import { toast } from 'react-toastify';
 import {
-  BookOpen, Check, X, Pencil, RefreshCcw, Search, Upload, Sparkles, Link2, ArrowRight, Loader2, Wand2,
+  BookOpen, Check, X, Pencil, RefreshCcw, Search, Upload, Sparkles, Link2, ArrowRight, Loader2, Wand2, ThumbsDown,
 } from 'lucide-react';
 
 // ---------------------------------------------------------------- types (mirror backend/app/models/catalog.py)
@@ -36,7 +36,16 @@ interface CatalogLinkRow {
   status: string;
 }
 
-type Tab = 'screens' | 'links';
+interface FeedbackRow {
+  id: number;
+  question: string;
+  answer: string;
+  comment: string | null;
+  status: string;
+  created_at: string;
+}
+
+type Tab = 'screens' | 'links' | 'feedback';
 type StatusFilter = 'all' | 'draft' | 'approved' | 'rejected';
 
 const badge = (text: string, tone: 'green' | 'amber' | 'red' | 'gray' | 'blue') => {
@@ -49,6 +58,8 @@ const badge = (text: string, tone: 'green' | 'amber' | 'red' | 'gray' | 'blue') 
   };
   return <span className={`inline-block px-2 py-0.5 text-[11px] font-semibold rounded border ${tones[tone]}`}>{text}</span>;
 };
+// chat answers are markdown; show them as plain text here
+const plain = (t: string) => (t || '').replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim();
 const statusBadge = (s: string) => badge(s, s === 'approved' ? 'green' : s === 'rejected' ? 'red' : 'gray');
 const confidenceBadge = (c: string) => badge(c, c === 'high' ? 'green' : c === 'medium' ? 'amber' : 'red');
 
@@ -57,6 +68,8 @@ const CatalogReviewPage: React.FC = () => {
   const [tab, setTab] = useState<Tab>('screens');
   const [entities, setEntities] = useState<Entity[]>([]);
   const [links, setLinks] = useState<CatalogLinkRow[]>([]);
+  const [feedback, setFeedback] = useState<FeedbackRow[]>([]);
+  const [showReviewed, setShowReviewed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -94,14 +107,17 @@ const CatalogReviewPage: React.FC = () => {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [e, l] = await Promise.all([
+      const [e, l, f] = await Promise.all([
         apiFetch(`/catalog/entities?client_id=${clientId}`),
         apiFetch(`/catalog/links?client_id=${clientId}`),
+        apiFetch(`/catalog/feedback?client_id=${clientId}&rating=down`),
       ]);
       const ed = await e.json();
       const ld = await l.json();
+      const fd = await f.json();
       setEntities(Array.isArray(ed) ? ed : []);
       setLinks(Array.isArray(ld) ? ld : []);
+      setFeedback(Array.isArray(fd) ? fd : []);
     } catch (err) {
       console.error('Failed to load catalog', err);
       toast.error('Could not load the catalog');
@@ -172,6 +188,14 @@ const CatalogReviewPage: React.FC = () => {
     toast.success('Link saved and approved');
     setEditingLink(null);
   };
+
+  // ---------------------------------------------------------------- wrong answers from users
+  const markReviewed = async (id: number, status: 'new' | 'reviewed') => {
+    const res = await apiFetch(`/catalog/feedback/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+    if (res.ok) setFeedback(prev => prev.map(x => (x.id === id ? { ...x, status } : x)));
+    else toast.error('Save failed');
+  };
+  const newFeedback = feedback.filter(x => x.status === 'new').length;
 
   // ---------------------------------------------------------------- try a phrase
   const tryPhrase = async (ev: React.FormEvent) => {
@@ -376,15 +400,16 @@ const CatalogReviewPage: React.FC = () => {
       {/* Tabs + filters */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex gap-1 bg-gray-100 p-1 rounded-lg w-fit">
-          {(['screens', 'links'] as Tab[]).map(t => (
+          {(['screens', 'links', 'feedback'] as Tab[]).map(t => (
             <button key={t} onClick={() => setTab(t)}
               className={`px-4 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5 ${tab === t ? 'bg-white shadow-sm text-gray-900' : 'text-gray-500 hover:text-gray-700'}`}>
-              {t === 'screens' ? <BookOpen className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
-              {t === 'screens' ? `Screens (${entities.length})` : `Table links (${allLinks ? links.length : relevantLinks.length})`}
+              {t === 'screens' ? <BookOpen className="w-4 h-4" /> : t === 'links' ? <Link2 className="w-4 h-4" /> : <ThumbsDown className="w-4 h-4" />}
+              {t === 'screens' ? `Screens (${entities.length})` : t === 'links' ? `Table links (${allLinks ? links.length : relevantLinks.length})`
+                : <>Wrong answers {newFeedback > 0 && <span className="ml-1 px-1.5 rounded-full bg-red-600 text-white text-[11px]">{newFeedback}</span>}</>}
             </button>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className={`flex flex-wrap items-center gap-2 ${tab === 'feedback' ? 'hidden' : ''}`}>
           <select value={statusFilter} onChange={e => setStatusFilter(e.target.value as StatusFilter)}
             className="px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white">
             <option value="all">All statuses</option>
@@ -449,6 +474,39 @@ const CatalogReviewPage: React.FC = () => {
 
       {loading ? (
         <div className="p-12 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-gray-400" /></div>
+      ) : tab === 'feedback' ? (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="text-sm text-gray-500 max-w-2xl">Answers users marked 👎 in the chat. Re-test the question with <b>Try a phrase</b>,
+              fix the screen's words or table if needed, then mark it reviewed. Send general problems to your developer.</p>
+            <label className="flex items-center gap-1.5 text-sm text-gray-600 shrink-0">
+              <input type="checkbox" checked={showReviewed} onChange={e => setShowReviewed(e.target.checked)} /> Show reviewed
+            </label>
+          </div>
+          {feedback.filter(f => showReviewed || f.status === 'new').length === 0 ? (
+            <div className="bg-white p-12 rounded-xl border border-dashed border-gray-300 text-center text-gray-500">
+              No wrong answers reported{showReviewed ? '' : ' to review'}. 🎉
+            </div>
+          ) : feedback.filter(f => showReviewed || f.status === 'new').map(f => (
+            <div key={f.id} className={`bg-white rounded-xl border shadow-sm p-4 ${f.status === 'new' ? 'border-red-200' : 'border-gray-200 opacity-70'}`}>
+              <div className="flex justify-between gap-4">
+                <div className="min-w-0 space-y-1.5">
+                  <div className="text-xs text-gray-400">{new Date(f.created_at).toLocaleString()}</div>
+                  <div className="text-sm"><span className="text-xs font-bold text-gray-500 uppercase mr-2">Asked</span>{f.question || '—'}</div>
+                  <div className="text-sm text-gray-700"><span className="text-xs font-bold text-gray-500 uppercase mr-2">Amoeba said</span>{plain(f.answer).slice(0, 400)}{plain(f.answer).length > 400 ? '…' : ''}</div>
+                  {f.comment && <div className="text-sm text-red-700"><span className="text-xs font-bold uppercase mr-2">User note</span>{f.comment}</div>}
+                </div>
+                <div className="flex flex-col gap-2 shrink-0">
+                  <button onClick={() => { setPhrase(f.question); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+                    className="px-3 py-1.5 rounded-lg border border-gray-200 text-xs font-medium hover:bg-gray-50">Try again</button>
+                  <button onClick={() => markReviewed(f.id, f.status === 'new' ? 'reviewed' : 'new')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium ${f.status === 'new' ? 'bg-green-600 text-white hover:bg-green-700' : 'border border-gray-200 hover:bg-gray-50'}`}>
+                    {f.status === 'new' ? 'Mark reviewed' : 'Reopen'}</button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
       ) : tab === 'screens' ? (
         entities.length === 0 ? (
           <div className="bg-white p-12 rounded-xl border border-dashed border-gray-300 text-center text-gray-500">

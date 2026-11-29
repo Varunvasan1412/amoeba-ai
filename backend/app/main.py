@@ -189,6 +189,7 @@ app.include_router(field_metadata.router, prefix="/api")
 app.include_router(audit.router, prefix="/api")
 app.include_router(audit.purge_router, prefix="/api")
 app.include_router(catalog.router, prefix="/api")
+app.include_router(catalog.feedback_router, prefix="/api")
 
 
 # v2 Semantic Layer
