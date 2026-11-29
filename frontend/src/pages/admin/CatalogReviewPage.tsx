@@ -207,7 +207,22 @@ const CatalogReviewPage: React.FC = () => {
     if (res.ok) setFeedback(prev => prev.map(x => (x.id === id ? { ...x, status } : x)));
     else toast.error('Save failed');
   };
-  const newFeedback = feedback.filter(x => x.status === 'new').length;
+  // Same question + same complaint = one card with a count, so repeats don't flood the list
+  const feedbackGroups = useMemo(() => {
+    const norm = (t: string | null) => (t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const groups = new Map<string, FeedbackRow[]>();
+    feedback.filter(f => showReviewed || f.status === 'new').forEach(f => {
+      // automatic reports: group by what the user typed, not by the rewritten question (its wording varies)
+      const typed = (f.comment || '').match(/corrected it: "([^"]*)"/);
+      const key = `${f.status}|${norm(f.question)}|${norm(typed ? typed[1] : f.comment)}`;
+      groups.set(key, [...(groups.get(key) || []), f]);
+    });
+    return [...groups.values()].map(items => {
+      const sorted = [...items].sort((a, b) => b.id - a.id);
+      return { latest: sorted[0], items: sorted };
+    }).sort((a, b) => b.latest.id - a.latest.id);
+  }, [feedback, showReviewed]);
+  const newFeedback = feedbackGroups.filter(g => g.latest.status === 'new').length;
 
   const forgetMeaning = async (phrase: string) => {
     const res = await apiFetch(`/catalog/meanings?client_id=${clientId}&phrase=${encodeURIComponent(phrase)}`, { method: 'DELETE' });
@@ -536,15 +551,19 @@ const CatalogReviewPage: React.FC = () => {
               <input type="checkbox" checked={showReviewed} onChange={e => setShowReviewed(e.target.checked)} /> Show reviewed
             </label>
           </div>
-          {feedback.filter(f => showReviewed || f.status === 'new').length === 0 ? (
+          {feedbackGroups.length === 0 ? (
             <div className="bg-white p-12 rounded-xl border border-dashed border-gray-300 text-center text-gray-500">
               No wrong answers reported{showReviewed ? '' : ' to review'}. 🎉
             </div>
-          ) : feedback.filter(f => showReviewed || f.status === 'new').map(f => (
+          ) : feedbackGroups.map(({ latest: f, items }) => (
             <div key={f.id} className={`bg-white rounded-xl border shadow-sm p-4 ${f.status === 'new' ? 'border-red-200' : 'border-gray-200 opacity-70'}`}>
               <div className="flex justify-between gap-4">
                 <div className="min-w-0 space-y-1.5">
-                  <div className="text-xs text-gray-400">{new Date(f.created_at).toLocaleString()}</div>
+                  <div className="text-xs text-gray-400 flex items-center gap-2">
+                    {items.length > 1 && <span className="px-1.5 py-0.5 rounded bg-red-600 text-white font-bold">{items.length}×</span>}
+                    {items.length > 1 ? `latest ${new Date(f.created_at).toLocaleString()}, first ${new Date(items[items.length - 1].created_at).toLocaleString()}`
+                      : new Date(f.created_at).toLocaleString()}
+                  </div>
                   <div className="text-sm"><span className="text-xs font-bold text-gray-500 uppercase mr-2">Asked</span>{f.question || '—'}</div>
                   <div className="text-sm text-gray-700"><span className="text-xs font-bold text-gray-500 uppercase mr-2">Amoeba said</span>{plain(f.answer).slice(0, 400)}{plain(f.answer).length > 400 ? '…' : ''}</div>
                   {f.comment && <div className="text-sm text-red-700"><span className="text-xs font-bold uppercase mr-2">User note</span>{f.comment}</div>}
@@ -552,7 +571,7 @@ const CatalogReviewPage: React.FC = () => {
                 <div className="flex flex-col gap-2 shrink-0">
                   <button onClick={() => { setPhrase(f.question); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
                     className="px-3 py-1.5 rounded-lg border border-gray-200 text-xs font-medium hover:bg-gray-50">Try again</button>
-                  <button onClick={() => markReviewed(f.id, f.status === 'new' ? 'reviewed' : 'new')}
+                  <button onClick={() => items.forEach(x => markReviewed(x.id, f.status === 'new' ? 'reviewed' : 'new'))}
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium ${f.status === 'new' ? 'bg-green-600 text-white hover:bg-green-700' : 'border border-gray-200 hover:bg-gray-50'}`}>
                     {f.status === 'new' ? 'Mark reviewed' : 'Reopen'}</button>
                 </div>
