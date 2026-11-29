@@ -47,6 +47,19 @@ def _f(st):
     return got if got is not None else [f for f in st["filters"] if not DATE_LITERAL.search(f)]
 
 
+SINGLE_ROW_LOOKUP = re.compile(r"\bwhere\s+`?(?:\w+`?\.`?)?id`?\s*=\s*'?\d+'?\s*(?:limit\s+1\s*)?$", re.I)
+_STOP = {"details", "detail", "list", "master", "mst", "header", "head", "management", "report", "the", "and", "of"}
+
+
+def _words(text):
+    out = set()
+    for w in re.findall(r"[a-z0-9]+", (text or "").lower()):
+        if w in _STOP or len(w) < 3:
+            continue
+        out.add(w[:-1] if w.endswith("s") and len(w) > 4 else w)
+    return out
+
+
 def _url_tokens(url):
     parts = [x for x in re.split(r"[/?]", url.lower()) if x and x != "index.php"]
     toks = set()
@@ -89,15 +102,28 @@ catalog, used = [], Counter()
 for p in pages:
     own = [st for st in p["statements"] if norm(st["sql"]) not in layout_sigs]
     score, joins, filters = Counter(), set(), set()
+    seen_sigs = set()
     for st in own:
-        for i, t in enumerate(st["tables"]):
-            score[t] += 1
-        # the first FROM table of a statement is the strongest signal
-        m = re.search(r"\bfrom\s+`?(\w+)`?", st["sql"], re.I)
-        if m:
-            score[m.group(1)] += 2
         joins.update(st["joins"])
         filters.update(_f(st))
+        sig = norm(st["sql"])
+        if sig in seen_sigs:
+            continue  # a query repeated per row (N+1) counts once, not once per row
+        seen_sigs.add(sig)
+        m = re.search(r"\bfrom\s+`?(\w+)`?", st["sql"], re.I)
+        first = m.group(1) if m else None
+        lookup = bool(SINGLE_ROW_LOOKUP.search(st["sql"])) and not re.search(r"\bjoin\b", st["sql"], re.I)
+        for t in st["tables"]:
+            score[t] += 0.5
+        if first:
+            # the first FROM table is the strongest signal, unless the query just fetches one row by id
+            score[first] += 0.5 if lookup else 2
+    # the page's own heading/title/menu label naming a table ("Product Model Details" -> product_model)
+    page_words = _words(" ".join([p.get("heading") or "", p.get("title") or "", p.get("label") or ""]))
+    for t in list(score):
+        t_words = _words(t.replace("_", " "))
+        if t_words and t_words <= page_words:
+            score[t] += 3
     ranked = [t for t, _ in score.most_common()]
     for t in ranked:
         used[t] += 1

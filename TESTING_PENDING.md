@@ -31,6 +31,14 @@ Still for a person to check: the items left unticked below (Screen Catalog page 
 catalog, speed), and that each **navigation link opens the right page inside new-look** (link targets were
 checked, but not the in-page jump).
 
+## ✅ Screen tables corrected (29 Nov 2026)
+
+The setup scripts now (1) count a query repeated once per row only once, (2) give single-record lookups
+("brand #1") little weight, and (3) use the page heading ("Product Model Details" -> product_model).
+10 of 123 screens changed: Product Model -> product_model, Sales Product -> product, Physical Stock ->
+stock_header, Invoice -> invoice_header, Dashboard, 2 reports. Applied to the Docker and local catalogs
+(admin-edited rows untouched). Checked in chat against hand counts: 11 product models, 5 sales products, 7 invoices.
+
 ## 🔴 Live run on Docker, 29 Nov 2026: connection limit + results
 
 **Hosting limit:** the live DB user `u161593822_newlook` may open **500 connections per hour**. Amoeba opened
